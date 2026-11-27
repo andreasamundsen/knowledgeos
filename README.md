@@ -42,7 +42,7 @@ Build a per-user Windows installer and install it with:
 
 ```bash
 npm run dist
-./release/Knowledge-OS-Setup-0.1.6.exe
+./release/Knowledge-OS-Setup-0.1.7.exe
 ```
 
 The installer is an unsigned beta; Windows SmartScreen may warn until the build is code-signed. It installs per user, without administrator rights, under `%LOCALAPPDATA%\Programs\knowledge-os`. It creates a desktop shortcut and a Start Menu entry, installs the API bundle beside the app, and keeps your library at `%APPDATA%\Knowledge OS\data`. The data directory survives an uninstall unless you delete it yourself.
