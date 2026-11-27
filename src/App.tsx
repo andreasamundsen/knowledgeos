@@ -1064,7 +1064,8 @@ export default function App() {
     setCardView("library");
     setCardError(null);
     setSelectionAction(null);
-  }, []);
+    void refreshCardCount();
+  }, [refreshCardCount]);
 
   const revealCard = useCallback(() => {
     if (!cardItem || cardRevealed) return;
@@ -2701,9 +2702,9 @@ export default function App() {
           <button
             type="button"
             className="cards-entry"
-            onClick={() => void startCards()}
+            onClick={() => openCardLibrary()}
             disabled={cardBusy}
-            title="Review due cards with FSRS-7 grading."
+            title="Browse the card library and review due cards."
           >
             <Icon name="file" size={13} />
             <span>Cards</span>
@@ -2966,29 +2967,18 @@ export default function App() {
                   </div>
                 </div>
                 <div className="stage-top-right">
-                  <button
-                    type="button"
-                    className="review-open"
-                    onClick={() => {
-                      if (cardView === "library") {
-                        void startCards();
-                      } else {
-                        openCardLibrary();
-                      }
-                    }}
-                    disabled={cardBusy}
-                    title={
-                      cardView === "library"
-                        ? "Review cards that are due now."
-                        : "Browse, create, edit, and delete cards."
-                    }
-                  >
-                    <Icon name="file" size={13} />
-                    <span>{cardView === "library" ? "Review due" : "Library"}</span>
-                    {cardView === "library" && cardDueCount > 0 && (
-                      <span className="review-count">{cardDueCount}</span>
-                    )}
-                  </button>
+                  {cardView === "review" && (
+                    <button
+                      type="button"
+                      className="review-open"
+                      onClick={openCardLibrary}
+                      disabled={cardBusy}
+                      title="Browse all cards in the card library."
+                    >
+                      <Icon name="file" size={13} />
+                      <span>Library</span>
+                    </button>
+                  )}
                   <button type="button" className="review-exit" onClick={exitCards}>
                     Exit cards
                   </button>
@@ -3701,9 +3691,9 @@ export default function App() {
                   <button
                     type="button"
                     className="review-open"
-                    onClick={() => void startCards()}
+                    onClick={() => openCardLibrary()}
                     disabled={cardBusy}
-                    title="Review due cards with FSRS-7 grading."
+                    title="Browse the card library and review due cards."
                   >
                     <Icon name="file" size={13} />
                     <span>Cards</span>
@@ -4064,7 +4054,7 @@ export default function App() {
           <button
             type="button"
             className="card-toast-link"
-            onClick={() => void startCards()}
+            onClick={() => openCardLibrary()}
           >
             Cards
           </button>
