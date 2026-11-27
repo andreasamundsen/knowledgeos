@@ -12,6 +12,8 @@ interface CardLibraryProps {
   dueCount: number;
   onReview: () => void;
   onChanged: () => void;
+  onOpenSource?: (sourceId: string) => void;
+  sourceAvailable?: (sourceId: string) => boolean;
 }
 
 interface CardDraft {
@@ -36,7 +38,13 @@ function cardSourceLabel(card: Card): string {
   return card.sourceLabel?.trim() || "Manual card";
 }
 
-export function CardLibrary({ dueCount, onReview, onChanged }: CardLibraryProps) {
+export function CardLibrary({
+  dueCount,
+  onReview,
+  onChanged,
+  onOpenSource,
+  sourceAvailable,
+}: CardLibraryProps) {
   const [cards, setCards] = useState<Card[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -283,6 +291,27 @@ export function CardLibrary({ dueCount, onReview, onChanged }: CardLibraryProps)
                 )}
               </div>
               <div className="card-library-actions">
+                {card.sourceId && onOpenSource && (
+                  <button
+                    type="button"
+                    className="card-library-source"
+                    onClick={() => onOpenSource(card.sourceId as string)}
+                    disabled={Boolean(
+                      card.sourceId &&
+                        sourceAvailable &&
+                        !sourceAvailable(card.sourceId),
+                    )}
+                    title={
+                      sourceAvailable && !sourceAvailable(card.sourceId)
+                        ? "The source document is no longer in the library"
+                        : "Open the source document"
+                    }
+                  >
+                    {sourceAvailable && !sourceAvailable(card.sourceId)
+                      ? "Source unavailable"
+                      : "Open source"}
+                  </button>
+                )}
                 <button type="button" onClick={() => openEdit(card)}>
                   Edit
                 </button>

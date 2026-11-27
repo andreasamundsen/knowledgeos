@@ -178,6 +178,13 @@
   color: var(--ink-strong);
 }
 
+/* Existing extracts are painted as a view layer; Muya's document model and
+   Markdown are never changed. */
+.muya-shell .mu-editor::highlight(knowledge-source-extract) {
+  color: inherit;
+  background-color: rgba(216, 178, 138, 0.16);
+}
+
 .editor-loading {
   display: grid;
   min-height: calc(100dvh - 300px);

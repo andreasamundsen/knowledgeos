@@ -71,6 +71,8 @@ import {
 } from "./project";
 import type { DesktopContextKind, DesktopContextPayload } from "./desktop";
 import { renderMarkdown } from "./markdown";
+import { collectSourceExtracts } from "./extractions";
+import { SourceExtractions } from "./SourceExtractions";
 
 const MuyaEditor = lazy(() => import("./editor/MuyaEditor"));
 
@@ -149,6 +151,11 @@ interface CardDraftNotice {
   batchId: string;
   count: number;
   sourceLabel: string;
+}
+
+interface ExtractNotice {
+  id: string;
+  label: string;
 }
 
 interface DocMenuState {
@@ -659,6 +666,8 @@ export default function App() {
   const [selectionAction, setSelectionAction] = useState<SelectionState | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [extractNotice, setExtractNotice] = useState<ExtractNotice | null>(null);
+  const [extractStaleCount, setExtractStaleCount] = useState(0);
   const [cardDrafting, setCardDrafting] = useState(false);
   const [cardDraftError, setCardDraftError] = useState<string | null>(null);
   const [cardDraftNotice, setCardDraftNotice] = useState<CardDraftNotice | null>(null);
@@ -722,6 +731,13 @@ export default function App() {
   } | null>(null);
 
   const activeDoc = docs.find((doc) => doc.id === activeId) ?? null;
+  const sourceExtracts = useMemo(
+    () => collectSourceExtracts(docs, activeDoc?.id, activeDoc?.revision),
+    [docs, activeDoc?.id, activeDoc?.revision],
+  );
+  useEffect(() => {
+    setExtractStaleCount(0);
+  }, [activeDoc?.id, sourceExtracts.length]);
   const reviewItem: ReviewQueueItem | null =
     mode === "review" && reviewQueue ? (reviewQueue.items[reviewIndex] ?? null) : null;
   const reviewDoc = reviewItem
@@ -1262,6 +1278,7 @@ export default function App() {
   const selectDocument = useCallback(
     (doc: Doc) => {
       setActiveId(doc.id);
+      setExtractNotice(null);
       if (mode === "review") {
         setMode("write");
         setReviewQueue(null);
@@ -1284,6 +1301,33 @@ export default function App() {
       }
     },
     [mode],
+  );
+
+  const openExtract = useCallback(
+    (id: string) => {
+      const target = docs.find((doc) => doc.id === id);
+      if (target) {
+        setExtractNotice(null);
+        selectDocument(target);
+      }
+    },
+    [docs, selectDocument],
+  );
+
+  const openCardSource = useCallback(
+    (sourceId: string) => {
+      const source = docs.find((doc) => doc.id === sourceId);
+      if (source) {
+        setCardError(null);
+        selectDocument(source);
+      }
+    },
+    [docs, selectDocument],
+  );
+
+  const cardSourceAvailable = useCallback(
+    (sourceId?: string) => Boolean(sourceId && docs.some((doc) => doc.id === sourceId)),
+    [docs],
   );
 
   useEffect(() => {
@@ -2237,6 +2281,7 @@ export default function App() {
     const sourceId = activeDoc.id;
     setExtracting(true);
     setExtractError(null);
+    setExtractNotice(null);
     try {
       const saved = await flushPending();
       if (!saved) {
@@ -2254,10 +2299,15 @@ export default function App() {
       setSaveState("saved");
       setExternalDoc(null);
       setDocs((previous) => [created, ...previous.filter((doc) => doc.id !== created.id)]);
-      setActiveId(created.id);
+      setActiveId(sourceId);
       setMode("write");
       setQuery("");
       setSelectionAction(null);
+      window.getSelection()?.removeAllRanges();
+      setExtractNotice({
+        id: created.id,
+        label: documentLabel(created.content, "Extract"),
+      });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setServiceOnline(true);
@@ -2963,6 +3013,8 @@ export default function App() {
                   dueCount={cardDueCount}
                   onReview={() => void startCards()}
                   onChanged={() => void refreshCardCount()}
+                  onOpenSource={openCardSource}
+                  sourceAvailable={cardSourceAvailable}
                 />
               ) : cardError && !cardItem ? (
                 <div className="stage-empty card-empty">
@@ -2990,9 +3042,26 @@ export default function App() {
                       className="card-review-source"
                       title={cardItem.card.sourceLabel}
                     >
-                      {cardItem.card.sourceLabel
-                        ? `From ${cardItem.card.sourceLabel}`
-                        : "Manual card"}
+                      <span className="card-review-source-label">
+                        {cardItem.card.sourceLabel
+                          ? `From ${cardItem.card.sourceLabel}`
+                          : "Manual card"}
+                      </span>
+                      {cardItem.card.sourceId && (
+                        <button
+                          type="button"
+                          className="card-review-source-open"
+                          onClick={() => openCardSource(cardItem.card.sourceId as string)}
+                          disabled={!cardSourceAvailable(cardItem.card.sourceId)}
+                          title={
+                            cardSourceAvailable(cardItem.card.sourceId)
+                              ? "Open the source document"
+                              : "The source document is no longer in the library"
+                          }
+                        >
+                          Open source
+                        </button>
+                      )}
                     </div>
                     <h1 className="card-review-question">{cardItem.card.question}</h1>
                     {cardRevealed ? (
@@ -3600,6 +3669,21 @@ export default function App() {
                   <div className="crumbs">
                     <span>Library</span>
                   </div>
+                  {mode === "write" && sourceExtracts.length > 0 && (
+                    <span
+                      className="extract-count"
+                      title="Passages already extracted from this document"
+                    >
+                      <Icon name="extract" size={11} />
+                      <span>{sourceExtracts.length}</span>
+                      <span>{sourceExtracts.length === 1 ? "extract" : "extracts"}</span>
+                      {extractStaleCount > 0 && (
+                        <span className="extract-count-stale">
+                          {extractStaleCount} stale
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </div>
 
                 <div className="stage-top-right">
@@ -3655,42 +3739,76 @@ export default function App() {
               onMouseUp={captureSelection}
               onKeyUp={captureSelection}
             >
-              <div className="editor-wrap editor-wrap-rich">
-                <RichEditorBoundary
-                  fallback={
-                    <div className="editor-failure">
-                      <p className="editor-failure-note">
-                        Rich editor unavailable. Editing as Markdown instead.
-                      </p>
-                      <textarea
-                        className="editor editor--fallback"
-                        value={activeDoc.content}
-                        onChange={(event) =>
-                          touchDoc(activeDoc, { content: event.target.value })
-                        }
-                        aria-label="Document content"
-                        spellCheck
-                      />
-                    </div>
-                  }
-                >
-                  <Suspense
-                    fallback={<div className="editor-loading">Opening rich editor…</div>}
+              <div
+                className={`editor-wrap editor-wrap-rich${
+                  sourceExtracts.length > 0 ? " has-extracts" : ""
+                }`}
+              >
+                {sourceExtracts.length > 0 && (
+                  <div
+                    className="extract-strip"
+                    role="group"
+                    aria-label="Extracts from this document"
                   >
-                    <MuyaEditor
-                      key={activeDoc.id}
-                      documentId={activeDoc.id}
-                      markdown={activeDoc.content}
-                      resetToken={editorResetToken}
-                      focusToken={editorFocusToken}
-                      onChange={(content) => {
-                        if (content !== activeDoc.content) {
-                          touchDoc(activeDoc, { content });
-                        }
-                      }}
-                    />
-                  </Suspense>
-                </RichEditorBoundary>
+                    {sourceExtracts.map((extract) => (
+                      <button
+                        key={extract.id}
+                        type="button"
+                        className="extract-strip-item"
+                        onClick={() => openExtract(extract.id)}
+                        title={extract.label}
+                      >
+                        <Icon name="extract" size={10} />
+                        <span>{extract.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="editor-column">
+                  <RichEditorBoundary
+                    fallback={
+                      <div className="editor-failure">
+                        <p className="editor-failure-note">
+                          Rich editor unavailable. Editing as Markdown instead.
+                        </p>
+                        <textarea
+                          className="editor editor--fallback"
+                          value={activeDoc.content}
+                          onChange={(event) =>
+                            touchDoc(activeDoc, { content: event.target.value })
+                          }
+                          aria-label="Document content"
+                          spellCheck
+                        />
+                      </div>
+                    }
+                  >
+                    <Suspense
+                      fallback={<div className="editor-loading">Opening rich editor…</div>}
+                    >
+                      <MuyaEditor
+                        key={activeDoc.id}
+                        documentId={activeDoc.id}
+                        markdown={activeDoc.content}
+                        resetToken={editorResetToken}
+                        focusToken={editorFocusToken}
+                        onChange={(content) => {
+                          if (content !== activeDoc.content) {
+                            touchDoc(activeDoc, { content });
+                          }
+                        }}
+                      />
+                    </Suspense>
+                  </RichEditorBoundary>
+                </div>
+                {sourceExtracts.length > 0 && (
+                  <SourceExtractions
+                    key={activeDoc.id}
+                    extracts={sourceExtracts}
+                    onOpen={openExtract}
+                    onStaleCountChange={setExtractStaleCount}
+                  />
+                )}
               </div>
             </div>
 
@@ -3955,6 +4073,27 @@ export default function App() {
             className="card-toast-dismiss"
             onClick={() => setCardDraftNotice(null)}
             aria-label="Dismiss card notice"
+          >
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      )}
+
+      {extractNotice && (
+        <div className="card-toast extract-created-toast" role="status" title={extractNotice.label}>
+          <span>Extract created from this source.</span>
+          <button
+            type="button"
+            className="card-toast-link"
+            onClick={() => openExtract(extractNotice.id)}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            className="card-toast-dismiss"
+            onClick={() => setExtractNotice(null)}
+            aria-label="Dismiss extract notice"
           >
             <Icon name="x" size={11} />
           </button>
