@@ -1,0 +1,205 @@
+/*
+ * Muya theming for the knowledge-os reading surface.
+ * Muya's own CSS uses these variables for the editor and floating tools.
+ */
+:root {
+  --editor-bg-color: transparent;
+  --editor-color: #ddd7cc;
+  --editor-color-80: rgba(233, 228, 218, 0.8);
+  --editor-color-50: rgba(233, 228, 218, 0.5);
+  --editor-color-30: rgba(233, 228, 218, 0.3);
+  --editor-color-10: rgba(233, 228, 218, 0.1);
+  --editor-color-04: rgba(233, 228, 218, 0.04);
+  --theme-color: var(--accent);
+  --icon-color: var(--muted);
+  --selection-color: rgba(216, 178, 138, 0.26);
+  --highlight-color: rgba(216, 178, 138, 0.16);
+  --code-block-bg-color: rgba(0, 0, 0, 0.22);
+  --table-border-color: var(--border);
+  --float-bg-color: #1b1a1e;
+  --float-border-color: var(--border-strong);
+  --float-hover-color: rgba(236, 231, 222, 0.06);
+  --float-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  --button-bg-color: rgba(236, 231, 222, 0.06);
+  --button-bg-color-hover: rgba(236, 231, 222, 0.11);
+  --button-border: 1px solid var(--border-strong);
+  --button-border-hover: 1px solid rgba(236, 231, 222, 0.22);
+  --button-font-color: var(--ink);
+  --delete-color: var(--danger);
+  --input-bg-color: var(--stage-deep);
+}
+
+.muya-shell {
+  width: 100%;
+  min-height: calc(100dvh - 300px);
+}
+
+.muya-shell .mu-editor {
+  width: 100%;
+  min-height: calc(100dvh - 300px);
+  padding: 0;
+  color: #ddd7cc;
+  font-family: var(--serif);
+  font-size: 17.5px;
+  line-height: 1.78;
+  letter-spacing: 0.002em;
+  caret-color: var(--accent);
+  background: transparent;
+}
+
+.muya-shell .mu-editor .mu-plain-text {
+  font-family: var(--serif);
+}
+
+.muya-shell .mu-editor h1,
+.muya-shell .mu-editor h2,
+.muya-shell .mu-editor h3,
+.muya-shell .mu-editor h4,
+.muya-shell .mu-editor h5,
+.muya-shell .mu-editor h6 {
+  color: var(--ink-strong);
+  font-family: var(--serif);
+  padding: 0;
+}
+
+.muya-shell .mu-editor p {
+  margin: 0 0 14px;
+  padding: 0;
+}
+
+.muya-shell .mu-editor .mu-paragraph {
+  padding: 0;
+}
+
+.muya-shell .mu-editor .mu-bullet-list,
+.muya-shell .mu-editor .mu-order-list {
+  margin: 0 0 16px;
+  padding: 0 0 0 20px;
+}
+
+.muya-shell .mu-editor .mu-bullet-list .mu-paragraph,
+.muya-shell .mu-editor .mu-order-list .mu-paragraph {
+  margin: 5px 0;
+  padding: 0;
+}
+
+.muya-shell .mu-editor h1 {
+  margin: 0 0 18px;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.muya-shell .mu-editor h2 {
+  margin: 30px 0 10px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.muya-shell .mu-editor h3 {
+  margin: 24px 0 8px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.muya-shell .mu-editor p {
+  text-wrap: pretty;
+}
+
+.muya-shell .mu-editor strong {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.muya-shell .mu-editor em {
+  color: #cfc8bc;
+}
+
+.muya-shell .mu-editor li::marker {
+  color: var(--accent);
+}
+
+.muya-shell .mu-editor .mu-blockquote {
+  margin: 22px 0;
+  padding: 3px 0 3px 17px;
+  color: #c6bfb3;
+  font-style: italic;
+  border-left: 2px solid rgba(216, 178, 138, 0.34);
+}
+
+.muya-shell .mu-editor .mu-code-block {
+  margin: 16px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.muya-shell .mu-editor .mu-code-block code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.muya-shell .mu-editor table {
+  width: 100%;
+  margin: 18px 0;
+  font-family: var(--sans);
+  font-size: 12px;
+  border-collapse: collapse;
+}
+
+.muya-shell .mu-editor th,
+.muya-shell .mu-editor td {
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid var(--border);
+}
+
+.muya-shell .mu-editor th {
+  color: var(--ink-strong);
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.muya-shell .mu-editor a {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(216, 178, 138, 0.3);
+}
+
+.muya-shell .mu-editor ::selection {
+  background: rgba(216, 178, 138, 0.26);
+  color: var(--ink-strong);
+}
+
+.editor-loading {
+  display: grid;
+  min-height: calc(100dvh - 300px);
+  place-items: center;
+  color: var(--faint);
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.editor-failure {
+  min-height: calc(100dvh - 300px);
+}
+
+.editor-failure-note {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.editor--fallback {
+  min-height: calc(100dvh - 300px);
+}

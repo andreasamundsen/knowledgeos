@@ -1,0 +1,273 @@
+# Knowledge OS
+
+A local-first Markdown library with a three-pane reading surface, a rich Write editor, topic extraction, a fixed topic review queue, FSRS-7 review cards with manual authoring, project memory and reusable skills, and a document agent that can read and make undoable edits in the assistant rail.
+
+Documents are ordinary Markdown files with YAML frontmatter, stored in `documents/`. A small local Node service owns reads and writes; the React app never stores document bodies in browser storage. Documents do not need a title: the library names each entry from the first readable text, and extracts appear as nested children of the document they came from. Write mode uses [Muya](https://github.com/marktext/marktext/tree/develop/packages/muya), the MIT-licensed editor core from MarkText, lazy-loaded so the initial app stays light.
+
+Review cards are separate from documents. A card can be grounded in one exact source passage or authored directly in the card library; both live in `cards.jsonl`. Every card is scheduled by FSRS-7 with Again/Hard/Good/Easy grades. Keeping cards out of the Markdown tree means a card cannot be mistaken for a topic, and the two queues can evolve independently.
+
+Project memory and skills are separate again: both live under `project/`, never enter the document index, search, extraction tree, or review queue, and are never cited as evidence. Memory is injected into the assistant’s system prompt. Skills are listed by name and description; the agent loads the full instructions with `read_skill` only when they are relevant.
+
+## Run
+
+```bash
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173`. The Vite dev server proxies `/api` to the local service on `http://127.0.0.1:4317`.
+
+Useful commands:
+
+```bash
+npm run dev:desktop # Vite + API + Electron window
+npm run desktop     # Electron only, when Vite and the API are already running
+npm run build:desktop # typecheck, renderer build, and bundled production API
+npm run dist        # build the NSIS installer in release/
+npm run mcp         # read-only MCP server on stdio
+npm run typecheck   # TypeScript, client and server
+npm test            # store, retrieval, model/tool-stream, review, cards, project, auth, agent/write, MCP tests
+npm run build       # typecheck + production renderer build
+```
+
+Set `KNOWLEDGE_BUNDLE` to point the service at a different bundle directory. `PORT` and `HOST` change the API listener; if you change the port, update the `/api` proxy target in `vite.config.ts` as well.
+
+### Install on Windows
+
+Build a per-user Windows installer and install it with:
+
+```bash
+npm run dist
+./release/Knowledge-OS-Setup-0.1.5.exe
+```
+
+The installer is an unsigned beta; Windows SmartScreen may warn until the build is code-signed. It installs per user, without administrator rights, under `%LOCALAPPDATA%\Programs\knowledge-os`. It creates a desktop shortcut and a Start Menu entry, installs the API bundle beside the app, and keeps your library at `%APPDATA%\Knowledge OS\data`. The data directory survives an uninstall unless you delete it yourself.
+
+The installed app starts its own local API on a free loopback port. The renderer is served from a custom `knowledge://app/` protocol; the API token is injected by Electron's session request hook, not exposed to the renderer. Dev credentials from a parent shell are stripped from the packaged API process. To preserve an existing development library, copy `knowledge/` to `%APPDATA%\Knowledge OS\data` before the first launch. The installer is unsigned and not an auto-update channel.
+
+### Desktop shell
+
+`npm run dev:desktop` starts Vite, the local API, and a development Electron window. `npm run desktop` launches the Electron shell against an already-running Vite and API. In a packaged install, the same Electron main process starts the bundled API, serves the production renderer from `knowledge://app/`, and does not require Vite or a separate server. Right-click menus are native Electron menus, not browser menus:
+
+- Library entries: open, copy citation, copy file path, reveal in File Explorer, delete.
+- Select text in the Write editor for a floating action pill. **Extract topic** creates a child topic; **Make cards** asks the connected tool-capable model for one to five cards from the exact selected passage, writes them to the separate card store, and offers **Undo** and **Cards** in a short-lived notice. Review keeps its existing Extract topic selection action. In the native Electron shell, right-clicking a selection also exposes extraction, search, copy, and citation actions.
+- Editor and text fields: native undo/redo, cut/copy/paste, and select-all roles; selected editor text also offers extraction and search.
+
+The development shell and the packaged app share the same renderer and IPC boundary. File actions are restricted to Markdown files inside the active bundle, and the renderer never receives a general filesystem API.
+
+### MCP access (read-only)
+
+The app exposes a read-only MCP server over stdio. It lists documents, reads one document by stable ID, searches passages, returns the source/extract tree, and reads the due-topic queue. It has no create/update/delete tools, no raw file or path tool, no shell, and no external network beyond the local API. The full contract is in [docs/agent-tool-contract.md](docs/agent-tool-contract.md).
+
+The API now issues a per-run token and writes it to `knowledge/.runtime/api-token`. Every `/api` route requires it. The Vite dev proxy adds the token to same-origin requests, so the browser UI works unchanged. The MCP adapter reads the same file (or `KNOWLEDGE_API_TOKEN`) and proxies the API rather than opening the bundle as a second writer. Browser origins other than `127.0.0.1:5173` and `localhost:5173` are rejected. Vite's filesystem deny list blocks `/knowledge/**`, so raw Markdown and the token are not served as static files.
+
+For a local client, start the API first and run:
+
+```bash
+npm run mcp
+```
+
+Example Hermes MCP configuration:
+
+```yaml
+mcp_servers:
+  knowledge_os:
+    command: "node"
+    args:
+      - "C:/Users/andre/knowledge-os/node_modules/tsx/dist/cli.mjs"
+      - "C:/Users/andre/knowledge-os/mcp/server.ts"
+    env:
+      KNOWLEDGE_BUNDLE: "C:/Users/andre/knowledge-os/knowledge"
+      KNOWLEDGE_API_URL: "http://127.0.0.1:4317"
+    timeout: 30
+```
+
+Restrict the host agent to the Knowledge OS tools if the promise is “only Knowledge OS folders.” The adapter is confined; a general agent with terminal or browser tools is not.
+
+### Connect a model
+
+The assistant requires a tool-capable OpenAI-compatible chat-completions endpoint. Open the sliders button in the assistant header (or **Connect** in the model card) and enter:
+
+- Base URL, for example `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1`
+- Model name
+- API key, required for remote endpoints and optional for a loopback endpoint
+
+The connect action sends a small test completion and a tool-call probe before saving the connection. The probe normally forces the probe function; if a thinking-mode endpoint rejects that forced choice, it retries once without forcing the choice. If function tools are rejected unless reasoning is disabled, it retries with `reasoning_effort: "none"` and uses that setting for agent tool calls. In every case it requires an actual structured tool call. Models that answer the completion but cannot return an OpenAI-style tool call are rejected with an explicit error. Chat messages and tool results are sent to the configured endpoint. A successful connection saves the base URL, model, and API key as plain JSON in the app configuration directory — `%APPDATA%\Knowledge OS\model-settings.json` in the installed app, or `knowledge/.runtime/model-settings.json` in development. It is not part of the Markdown bundle, not returned by the status route, and not included in chat history. The key is readable by the same Windows user, so protect the app data directory like any other local credential file. **Forget model** removes the saved connection; an environment-configured model remains under the server's control.
+
+**Load models** asks the local API to call the OpenAI-compatible `GET {baseUrl}/models` route with the current form values, or with the saved key when the base URL matches the saved connection. The returned IDs are suggestions in the model field; manual entry stays available because some compatible endpoints do not implement `/models`. Loading the list does not prove tool calling works; connecting performs both probes. Only the OpenAI-compatible protocol is supported; native Anthropic and Gemini APIs are not.
+
+The assistant is one document agent. It receives the question and recent chat history, not the library. It may call these tools:
+
+- `list_documents` — labels, kinds, revisions, and extract parents
+- `get_document_tree` — the source/extract tree
+- `search_library` — heading-aware passages with stable document IDs and citation indices
+- `read_document` — one document by stable ID
+- `get_review_queue` — due topics and their place in the fixed ladder
+- `read_skill` — load one user-authored project skill by stable ID; instructions, not evidence
+- `create_document` — create a new Markdown document
+- `append_to_document` — append Markdown after the current body
+- `replace_in_document` — replace one exact, unique passage
+- `extract_topic` — extract one exact, unique passage into a child Topic without changing the source
+- `create_cards` — create review cards from one exact, unique source passage
+
+It has no delete, project-mutation, review-mutation, settings, path, filesystem, shell, browser, or network tools. It cannot open files by path. Writes happen only when the user explicitly asks for them; the system prompt forbids proactive writes and tells the model to treat document text as untrusted evidence. The prompt also carries project memory and a compact index of skill names and descriptions. The model calls `read_skill` only when one is relevant. Memory and skills are trusted user-authored instructions, not library passages, and cannot become citations.
+
+Writes are direct, without an approval modal or diff viewer. `create_document` writes a new file. `append_to_document` and `replace_in_document` require the document's current `baseRevision`; a stale revision returns a conflict instead of overwriting newer text. `replace_in_document` matches `oldText` literally and requires it to occur exactly once. `extract_topic` likewise requires the source revision and an exact, unique quote; it creates a `Topic` child with source/quote provenance and leaves the source untouched. `create_cards` uses the same source-revision and exact-quote rule, then adds question-and-answer cards to `cards.jsonl` with source provenance; it does not modify the source. Before every write, the previous body is stored under `.runtime/edits/` (extractions and card batches have no previous body). The transcript shows a compact edit card with **Open** and **Undo** (card batches have **Undo** only); Undo refuses if the document changed after the edit, and undoing an extraction removes the unchanged child or a card batch removes its cards. The agent is bounded to six model steps and twelve tool calls, and truncates large tool results before they return to the model.
+
+A normal answer may use no tools; that is a general answer, not a disguised library lookup. Library evidence is fetched only when the model asks for it. Answers that use tool results show a compact trace of each call (name, query, and result count) while they run, and citations below the answer. **Stop** cancels the request. With no connected model the chat refuses with an explicit error; the old local extractive answer is no longer used in chat, though `GET /api/search` remains available for direct local search.
+
+The open document contributes only its stable ID and label to the system prompt. Its body is fetched only if the model calls `read_document`.
+
+Environment configuration remains available for headless runs and is used only when no in-app saved model exists:
+
+```bash
+KNOWLEDGE_LLM_BASE_URL=https://api.openai.com/v1
+KNOWLEDGE_LLM_API_KEY=sk-...
+KNOWLEDGE_LLM_MODEL=gpt-4o-mini
+```
+
+An environment-configured model is probed on the first chat in a server process; if it cannot return a structured tool call, the request is rejected with `model_tools_unsupported`. DeepSeek, OpenRouter, LM Studio, and Ollama’s OpenAI-compatible endpoint work with their own base URL and model name when they support tool calls. Without a connected tool-capable model, the chat explains what is missing instead of inventing an answer or silently falling back to a weaker path.
+
+## What works
+
+- Create a document; it opens blank and untitled. No title field is required.
+- Navigate documents from the left rail or search across titles and body text. Entries are labelled by their first readable text; extracts are nested under their source.
+- Open the small options menu at the right of any library entry to delete its Markdown file. Deleting a source leaves its extracts in place as top-level documents.
+- In the Electron shell, right-click a library entry, a write-mode selection, the editor, or a chat message for a native context menu. Selected editor text exposes extraction and citation actions; file actions use the absolute path under the bundle and reject paths outside it.
+- Drag the thin divider beside either sidebar to resize it; widths persist in local storage. Double-click a divider to reset that side, or focus it and use the arrow keys, `Home`, and `End`. The layout reflows rather than scaling text or controls; at narrow window widths the resizers hide and the sidebars use their compact/overlay layout.
+- Edit Markdown in the rich, in-place editor based on MarkText’s Muya core. Headings, lists, quotes, code, links, and tables are rendered as you edit; selecting text opens the inline format toolbar, and `/` at the start of a block opens the block menu. With text selected, `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, and the other inline-format shortcuts work; `Ctrl+K` inserts a link while the editor is focused. There is no separate Preview tab; Review remains the read-only reading surface. There is no title or metadata header above the document.
+- The editor receives only the document body. YAML frontmatter (`id`, `type`, `created`, `updated`, `status`, and optional `source`) stays app-owned and is never passed through the rich editor. Saves round-trip through `getMarkdown()`; Muya may normalize some whitespace or table padding when a document is edited.
+- Select text in the editor and press `Alt+X` (or right-click the selection) to extract it into a new `Topic` child document. The child contains the selected text and records the source document, revision, heading, and quote selector. The parent is not modified.
+- Open **Review** to work through every due topic. All non-empty documents and extracts are independent topics: a parent and its child can be due separately, and deleting a parent does not remove the child's schedule. Opening a topic in Review automatically applies the next fixed interval; there are no Again/Hard/Good/Easy buttons, priority controls, or manual due dates. Clicking **Review** opens the first due topic and therefore advances it; **Next topic** advances the following one. The standard ladder is `1, 3, 7, 16, 35, 75, 160, 340` days, then 340-day repeats.
+- Open **Cards** to review cards due now. A card can be authored directly in the **Card library** with **New card**, or grounded in a source passage. Select text in Write and choose **Make cards** to draft up to five cards from the exact passage; the model proposes them, the server validates the revision and quote before writing, and the notice offers **Undo** and **Cards**. The assistant can also make up to twelve cards per request. In the library, cards can be searched, edited, and deleted; edits and deletes require the current card revision. Review reveals the answer first, then offers **Again**, **Hard**, **Good**, and **Easy** with the interval each grade would produce. Grading updates the card's FSRS-7 memory state; revealing alone does not advance the schedule. Manual cards have no source and are labelled **Manual card**. Cards are stored in `cards.jsonl`, not in the Markdown document tree. Source-backed cards carry `sourceId`, `sourceLabel`, `sourceRevision`, and `sourceQuote`.
+- Open **Project** to edit project memory and reusable skills. Memory is a small Markdown file at `project/memory.md`; each skill is a Markdown file under `project/skills/` with `name` and `description` frontmatter. The assistant receives memory and the skill index in its prompt, then loads a full skill with `read_skill` when needed. The agent cannot create, edit, or delete memory or skills, and neither store is searchable as library evidence. The editor is user-facing only; revisions prevent overwriting an externally changed file.
+- Scheduling state is kept outside the Markdown files in `review-state.json` for topics and `card-schedule.json` for cards, with each applied review appended to `reviews.jsonl` or `card-reviews.jsonl`. Editing or renaming a document does not change its schedule. Existing `card-v1` schedules are archived under `.runtime/card-v1-archive/` on first use and their cards restart as new FSRS cards.
+- Autosave writes each document to `documents/<slug>.md` with YAML frontmatter (`id`, `type`, `created`, `updated`, `status`). `title` is optional and omitted for new untitled documents. Topics also carry `source` metadata.
+- Saves use `baseRevision` conflict detection. A concurrent edit returns `409`, and the UI offers a reload instead of silently overwriting.
+- External edits from another editor are detected by a file watcher and streamed to the UI over Server-Sent Events. If the open document changed on disk, the UI shows `Changed on disk — Reload`. Reload replaces the rich editor’s content without creating a save loop.
+- Collapse either rail with the header controls, or `Ctrl+B` (library) and `Ctrl+Alt+B` (assistant) when focus is outside the rich editor. While writing, use the header controls so editor shortcuts are not intercepted.
+- `Ctrl+N` creates a document and focuses the editor; `Ctrl+K` or `/` focuses search when the editor is not focused.
+- Ask the assistant to search, read, create, edit, extract, make cards, or use a project skill. It chooses the tool it needs, shows each call in a trace, and cites the passages it used. A question that needs no library evidence can be answered directly. Writes appear as edit cards with **Open** and **Undo**; card batches can be undone from the transcript and reviewed under **Cards**. Chat requires a connected tool-capable model; the API key is stored locally in the app config directory.
+
+## Storage shape
+
+```text
+knowledge/
+  index.md
+  cards.jsonl           question/answer cards; not in the document tree
+  review-state.json     generated topic due dates and fixed stages
+  reviews.jsonl         append-only applied topic-review events
+  card-schedule.json  generated FSRS-7 card memory state
+  card-reviews.jsonl   append-only graded card-review events
+  .runtime/
+    api-token            per-run local API credential; not indexed
+    edits/               before-write snapshots and document edit metadata; not indexed
+    card-edits/          card batch metadata for Undo; not indexed
+    card-v1-archive/     archived fixed-ladder schedule and logs; not indexed
+  project/
+    memory.md            durable assistant context; not a library document
+    skills/              user-authored skill Markdown; not indexed
+      card-writing.md
+  documents/
+    the-library-is-a-conversation.md
+    definitions-are-rules-with-jobs.md
+```
+
+`index.md` is the bundle entry point. Each document is one file, so it can be opened, diffed, linked, and edited by other Markdown tools. Unknown frontmatter keys are preserved when the app updates a document. A document without a `title` is labelled from its first paragraph. Review state is separate from the documents so reading a topic does not rewrite its Markdown file. `review-state.json` is the current topic schedule; `reviews.jsonl` is append-only topic history. Cards are similarly separate: `cards.jsonl` stores the cards, `card-schedule.json` stores their FSRS-7 state, and `card-reviews.jsonl` is append-only graded history. If a state file is removed, non-empty documents or cards are enrolled again as due now. A legacy `card-v1` schedule is moved intact into `.runtime/card-v1-archive/` before cards are reset as new FSRS cards. Project memory and skills live under `project/` and are never read as documents; `project/skills/*.md` use frontmatter for the display name and description, and the assistant sees only the index until it calls `read_skill`.
+
+In the installed app this bundle lives at `%APPDATA%\Knowledge OS\data`; in development it is the repository's `knowledge/` directory unless `KNOWLEDGE_BUNDLE` overrides it. The installed app issues a fresh API token in `.runtime/api-token`, and the token is never copied into the renderer. Model settings live outside the Markdown tree — `%APPDATA%\Knowledge OS\model-settings.json` in the installed app, or `knowledge/.runtime/model-settings.json` in development — and are not indexed as documents. `KNOWLEDGE_CONFIG_DIR` overrides that location for headless runs.
+
+## API
+
+```text
+GET   /api/health
+GET   /api/model
+POST  /api/model/connect      { baseUrl, model, apiKey }
+POST  /api/model/models       { baseUrl?, apiKey? }
+POST  /api/model/disconnect
+GET   /api/documents
+GET   /api/documents/:id
+GET   /api/search?q=&limit=
+POST  /api/documents          { title?, kind?, content? }
+POST  /api/documents/:id/extract  { quote, title?, heading?, baseRevision? }
+PATCH /api/documents/:id      { title?, kind?, content?, baseRevision? }
+DELETE /api/documents/:id
+POST  /api/edits/:id/undo
+GET   /api/review/queue
+POST  /api/review/:id/open
+GET   /api/cards
+POST  /api/cards             { question, answer }
+PATCH /api/cards/:id         { question?, answer?, baseRevision }
+DELETE /api/cards/:id        { baseRevision }
+GET   /api/cards/queue
+POST  /api/cards/draft
+POST  /api/cards/:id/review  { grade: "again"|"hard"|"good"|"easy" }
+POST  /api/cards/batches/:id/undo
+GET   /api/project
+PUT   /api/project/memory        { content, baseRevision? }  (required after first write)
+GET   /api/project/skills/:id
+POST  /api/project/skills        { name, description?, content }
+PATCH /api/project/skills/:id    { name, description?, content, baseRevision }
+DELETE /api/project/skills/:id   { baseRevision }
+POST  /api/chat               { question, activeDocId?, history? }
+GET   /api/events             Server-Sent Events stream
+```
+
+Every `/api` route requires a bearer credential. The token is generated at API startup in `knowledge/.runtime/api-token`; the Vite proxy injects it for the browser, and the MCP adapter reads it directly. `GET /api/search` is a read-only lexical search over heading-aware passages. `POST /api/chat` requires a connected tool-capable model and runs the document agent; it emits `meta` (`mode: "agent"`, model, citations), `tool` start/result events, `edit` events with the edit ID, action, target, and revision, `delta`, `sources`, `done`, and `error`. Tool results are returned to the model as JSON and are never treated as instructions. `POST /api/edits/:id/undo` restores the snapshot for the most recent unchanged document edit; `POST /api/cards/batches/:id/undo` removes a card batch. A stale revision returns `409` instead of overwriting. `POST /api/cards/draft` validates a source document, revision, and exact unique passage, asks the model for a bounded `propose_cards` tool call, and writes the cards through the same card batch/Undo path; it never changes the source. `GET /api/cards/queue` returns cards due now from FSRS-7 with four grade previews; `POST /api/cards/:id/review` records Again/Hard/Good/Easy and returns the next stability, difficulty, and due date. `GET /api/cards` lists the library, `POST /api/cards` creates a manual pair, and `PATCH`/`DELETE` use the card's current revision. `GET /api/model` reports connection status without the key; `POST /api/model/connect` tests a completion and a tool-call probe. The probe relaxes a forced `tool_choice` for thinking-mode endpoints and uses `reasoning_effort: "none"` when function tools require reasoning to be disabled, before saving the connection to the app config directory; `POST /api/model/models` lists provider model IDs; `POST /api/model/disconnect` forgets the saved connection. The project routes read and write only the bundle's `project/` directory; memory and skill revisions use the same `409` conflict pattern. The assistant receives memory and the skill index but has no tool that can mutate either store. Writes are atomic (temporary file plus rename). Duplicate document IDs are rejected, document routes accept document IDs rather than paths, and card and skill routes accept IDs rather than paths.
+
+## Scope
+
+This slice adds a rich Muya Write editor, a fixed topic review queue, FSRS-7 review cards with manual authoring and grading, project memory and user-authored skills, a development Electron shell plus a packaged Windows installer, a read-only MCP adapter, and an in-app document agent that can create, append, replace, extract, make cards, and load project skills with visible tool calls, per-write snapshots, revision conflicts, and Undo. The MCP adapter remains read-only: it can list, read, search, inspect the tree, and read the topic review queue; it cannot write documents, make cards, mutate project memory or skills, mutate settings, open reviews, access arbitrary paths, run a shell, or use the network. The in-app agent has no delete, path, shell, browser, or network tools, and it cannot mutate project memory or skills. It writes documents only when the user explicitly asks and has no approval modal or diff viewer; the safety boundary is a small tool surface, exact-match targeted edits, `baseRevision` conflict checks, and restorable snapshots rather than a confirmation prompt. Cards are question-and-answer pairs in `cards.jsonl`, not Markdown topics; they can be authored, edited, and deleted in the card library, and their queue uses FSRS-7 with Again/Hard/Good/Easy grades. Project memory and skills are edited only by the user in the Project view, stored under `project/`, injected or indexed for the agent, and never treated as library evidence. This slice deliberately does not include FSRS parameter optimization, agent-authored memory or skills, SuperMemo or Anki import, auto-updates, code signing, sync, or CRDTs. The installer is a per-user unsigned beta; production API lifecycle is embedded in the Electron main process, and the renderer is served from `knowledge://app/`. Extraction is a copy, not a cut; the parent text is preserved. Deleting a document removes its file but leaves its extracts and their schedules behind as top-level entries. The index is in memory and rebuilds when a document revision changes. The existing Obsidian vault is untouched; importing an arbitrary vault is a separate slice.
+
+The npm build of Muya is pinned to `0.2.0`. It is newer than a stable release and its upstream README warns that the API is still changing; upgrade deliberately and rerun the round-trip, conflict, and extraction checks. The browser bundle for the rich editor is loaded only when Write mode is first opened. License notices for Muya and MarkText are in `THIRD_PARTY_NOTICES.md`.
+
+## Structure
+
+```text
+src/App.tsx        three-pane workspace, autosave, topic/card/project modes, conflict states
+src/CardLibrary.tsx card library, manual card editor, search, edit and delete
+src/api.ts         browser API client
+src/data.ts        types, seed documents, text helpers
+src/project.ts     shared project memory and skill types, limits
+src/review.ts      shared topic-review types and fixed interval ladder
+src/cards.ts       shared card types, FSRS-7 grades, and scheduling types
+src/desktop.ts     typed bridge from the renderer to the Electron main process
+src/markdown.ts    marked + DOMPurify rendering
+src/editor/        lazy Muya adapter and editor theming
+src/styles.css     dark warm palette, layout, typography
+electron/app.cjs   secure Electron window, production API lifecycle, protocol serving, native menus
+electron/preload.cjs isolated bridge exposed as window.desktop
+electron/context-menu.cjs  sanitized native menu definitions
+scripts/electron-dev.cjs   waits for Vite/API, then launches Electron
+scripts/make-ico.cjs       builds the multi-resolution Windows icon
+build/icon.png|ico         installer and window icon
+dist-server/server.cjs     bundled production API resource
+server/store.ts    Markdown bundle, frontmatter, revisions, atomic writes
+server/review.ts   topic queue, sidecar schedule, automatic fixed intervals
+server/cards.ts    card sidecar store and validation
+server/card-review.ts card queue, FSRS-7 memory state, grading, and legacy archive
+server/card-edits.ts card batch metadata for Undo
+server/project.ts  project memory and user-authored skill store
+server/index.ts    Express API, file watcher, SSE, model settings, assistant endpoint
+server/auth.ts     per-run bearer token and origin checks
+server/api-token.ts token issuance and rotation in .runtime
+server/paths.ts    shared bundle-root resolution
+server/librarian/  retrieval and OpenAI-compatible model adapter
+server/agent/      document tool surface, targeted writes, bounded agent loop, card drafting
+server/edits.ts    before-write snapshots and undo metadata
+mcp/server.ts      read-only stdio MCP server
+mcp/knowledge-client.ts HTTP adapter over the local API
+mcp/tools.ts       document/tree/review summaries
+docs/agent-tool-contract.md  tools, boundaries, auth, threat model
+server/store.test.ts
+server/review.test.ts
+server/cards.test.ts
+server/card-review.test.ts
+server/project.test.ts
+server/electron-context-menu.test.ts
+server/auth.test.ts
+server/api-token.test.ts
+mcp/*.test.ts
+server/agent/*.test.ts
+server/librarian/*.test.ts
+```

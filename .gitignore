@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+release/
+.vite/
+knowledge/
+.runtime/
+.env
+*.log
+*.bak
+screenshot.png
