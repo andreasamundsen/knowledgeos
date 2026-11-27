@@ -70,6 +70,79 @@ function normalizeSelection(text: string): string {
   return text.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Recover the source Markdown for a selected plain-text quote.
+ *
+ * The editor hands us selection.toString(), which intentionally collapses
+ * line breaks and Markdown markers. Writing that string straight into the
+ * child document loses headings and block spacing. Match the quote against
+ * individual source lines instead. When a selection covers whole lines, keep
+ * their original Markdown so headings, lists, emphasis, and paragraph breaks
+ * survive; partial-line selections keep the existing plain-text behavior.
+ */
+function markdownForSelection(source: string, quote: string): string {
+  const normalizedQuote = normalizeSelection(quote);
+  if (!normalizedQuote) return quote;
+
+  const lines = source.split("\n");
+  const segments: {
+    lineStart: number;
+    lineEnd: number;
+    plain: string;
+    start: number;
+    end: number;
+  }[] = [];
+  let lineStart = 0;
+  let normalizedCursor = 0;
+
+  for (const line of lines) {
+    const lineEnd = lineStart + line.length;
+    const plain = normalizeSelection(markdownToPlain(line));
+    if (plain) {
+      segments.push({
+        lineStart,
+        lineEnd,
+        plain,
+        start: normalizedCursor,
+        end: normalizedCursor + plain.length,
+      });
+      normalizedCursor += plain.length + 1;
+    }
+    lineStart = lineEnd + 1;
+  }
+
+  const joined = segments.map((segment) => segment.plain).join(" ");
+  const quoteStart = joined.indexOf(normalizedQuote);
+  if (quoteStart < 0) return quote;
+  const quoteEnd = quoteStart + normalizedQuote.length;
+
+  const first = segments.find(
+    (segment) => quoteStart >= segment.start && quoteStart < segment.end,
+  );
+  const last = [...segments]
+    .reverse()
+    .find((segment) => quoteEnd > segment.start && quoteEnd <= segment.end);
+
+  if (!first || !last) return quote;
+
+  const startsAtLineStart = quoteStart === first.start;
+  const endsAtLineEnd = quoteEnd === last.end;
+
+  if (startsAtLineStart && endsAtLineEnd) {
+    return source.slice(first.lineStart, last.lineEnd).trim();
+  }
+
+  // Keep a complete leading block (for example a heading) when the selection
+  // continues into a later line. Otherwise the quote is a partial line, so
+  // preserve the existing exact plain-text extraction.
+  if (startsAtLineStart) {
+    const tail = normalizedQuote.slice(last.start - quoteStart);
+    return `${source.slice(first.lineStart, last.lineStart)}${tail}`.trim();
+  }
+
+  return quote;
+}
+
 function toIso(value: unknown, fallback: string): string {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return value.toISOString();
@@ -320,7 +393,8 @@ export class BundleStore {
         status: "draft",
         source: sourceMeta,
       };
-      await this.writeDocument(fileName, frontmatter, quote);
+      const content = markdownForSelection(source.content, normalizedQuote);
+      await this.writeDocument(fileName, frontmatter, content);
       return this.readDocument(fileName);
     });
   }

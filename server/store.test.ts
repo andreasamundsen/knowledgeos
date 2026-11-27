@@ -231,7 +231,9 @@ describe("BundleStore", () => {
     });
 
     expect(child.kind).toBe("Topic");
-    expect(child.content.trim()).toBe(quote);
+    expect(child.content.trim()).toBe(
+      "1. **Capture** a source without pretending you have understood it.",
+    );
     expect(child.title).toBe("Capture a source without pretending you have understood it");
     expect(child.source?.id).toBe(source!.id);
     expect(child.source?.title).toBe(source!.title);
@@ -241,6 +243,32 @@ describe("BundleStore", () => {
 
     const parentAfter = await store.get(source!.id);
     expect(parentAfter?.content).toBe(source!.content);
+  });
+
+  it("preserves heading formatting and paragraph breaks in an extract", async () => {
+    const store = await makeStore();
+    const source = await store.create({
+      kind: "Note",
+      content:
+        "## The loop\n\n1. **Capture** a source.\n2. **Extract** what matters.\n\nA closing line.",
+    });
+
+    const child = await store.extract(source.id, {
+      quote: "The loop Capture a source. Extract what matters.",
+    });
+
+    expect(child.content.trim()).toBe(
+      "## The loop\n\n1. **Capture** a source.\n2. **Extract** what matters.",
+    );
+    expect(child.source?.selector?.quote).toBe(
+      "The loop Capture a source. Extract what matters.",
+    );
+
+    const headingOnly = await store.extract(source.id, { quote: "The loop" });
+    expect(headingOnly.content.trim()).toBe("## The loop");
+
+    const partial = await store.extract(source.id, { quote: "what matters" });
+    expect(partial.content.trim()).toBe("what matters");
   });
 
   it("rejects an ambiguous extraction quote", async () => {
