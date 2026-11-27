@@ -1,5 +1,9 @@
 # Knowledge OS
 
+## Vision
+
+Knowledge OS is building toward an open-source knowledge management platform that combines the best of four traditions: **SuperMemo-style spaced repetition**, an **Obsidian-style personal wiki**, **LearnHarness-style AI-personalized learning**, and an **AI harness in the spirit of Hermes**. It is built on open, well-maintained standards and formats—Markdown for documents, with inspectable local data for cards and review state—so knowledge stays portable, understandable, and under the user's control. The long-term goal is one local-first system that runs on every major operating system and connects what you read, what you write, what you remember, and how AI helps you learn.
+
 A local-first Markdown library with a three-pane reading surface, a rich Write editor, topic extraction, a fixed topic review queue, FSRS-7 review cards with manual authoring, project memory and reusable skills, and a document agent that can read and make undoable edits in the assistant rail.
 
 Documents are ordinary Markdown files with YAML frontmatter, stored in `documents/`. A small local Node service owns reads and writes; the React app never stores document bodies in browser storage. Documents do not need a title: the library names each entry from the first readable text, and extracts appear as nested children of the document they came from. Write mode uses [Muya](https://github.com/marktext/marktext/tree/develop/packages/muya), the MIT-licensed editor core from MarkText, lazy-loaded so the initial app stays light.
