@@ -17,7 +17,7 @@ import { runDocumentAgent } from "./agent/run";
 import { AgentWrites } from "./agent/writes";
 import { AgentCardWrites, validateCardSource } from "./agent/card-writes";
 import { CardDraftError, draftCards } from "./agent/card-drafts";
-import { documentLabel } from "../src/data";
+import { documentTitle } from "../src/data";
 import { EditHistory } from "./edits";
 import { CardConflictError, CardStore } from "./cards";
 import { CardEditHistory } from "./card-edits";
@@ -596,7 +596,7 @@ app.post("/api/cards/draft", async (request: Request, response: Response, next: 
     const drafts = await draftCards({
       config,
       quote,
-      sourceLabel: documentLabel(source.content, "Untitled"),
+      sourceLabel: documentTitle(source, "Untitled"),
       heading: heading || undefined,
       signal: controller.signal,
     });
@@ -610,7 +610,7 @@ app.post("/api/cards/draft", async (request: Request, response: Response, next: 
     response.status(201).json({
       source: {
         id: result.source.id,
-        label: documentLabel(result.source.content, "Untitled"),
+        label: documentTitle(result.source, "Untitled"),
         revision: result.source.revision,
       },
       cards: result.cards,

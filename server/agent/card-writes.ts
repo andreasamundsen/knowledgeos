@@ -1,5 +1,5 @@
 import type { Card, CardBatch, CardInput } from "../../src/cards";
-import { documentLabel } from "../../src/data";
+import { documentTitle } from "../../src/data";
 import type { StoredDoc } from "../store";
 import { BundleStore, ConflictError, NotFoundError, ValidationError } from "../store";
 import type { CardBatchRecord } from "../card-edits";
@@ -57,7 +57,7 @@ export class AgentCardWrites {
     if (!source) throw new NotFoundError(`Document not found: ${input.sourceId}`);
     const quote = validateCardSource(source, input.baseRevision, input.quote);
 
-    const label = documentLabel(source.content, "Untitled");
+    const label = documentTitle(source, "Untitled");
     const cards = await this.cards.createMany(
       {
         id: source.id,

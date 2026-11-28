@@ -6,20 +6,18 @@ import {
   undoCardBatch,
   updateCard,
 } from "./api";
-import { BranchSelect } from "./BranchSelect";
 import { CARD_LIMITS, type Card } from "./cards";
-import type { LibraryBranchOption } from "./library";
 
 interface CardLibraryProps {
-  dueCount: number;
-  onReview: () => void;
   onChanged: () => void;
   onOpenSource?: (sourceId: string) => void;
   sourceAvailable?: (sourceId: string) => boolean;
-  newUnder: string;
-  branchOptions: LibraryBranchOption[];
-  onNewUnderChange: (value: string) => void;
+  newCardParentId?: string | null;
+  onNewCardOpened?: () => void;
   focusCardId?: string | null;
+  directEdit?: boolean;
+  onExitEdit?: () => void;
+  onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
 }
 
 interface CardDraft {
@@ -27,8 +25,11 @@ interface CardDraft {
   question: string;
   answer: string;
   baseRevision: string;
+  parentId?: string | null;
+  sourceId?: string;
   sourceLabel?: string;
   sourceQuote?: string;
+  dirty?: boolean;
 }
 
 interface Notice {
@@ -45,15 +46,15 @@ function cardSourceLabel(card: Card): string {
 }
 
 export function CardLibrary({
-  dueCount,
-  onReview,
   onChanged,
   onOpenSource,
   sourceAvailable,
-  newUnder,
-  branchOptions,
-  onNewUnderChange,
+  newCardParentId,
+  onNewCardOpened,
   focusCardId,
+  directEdit = false,
+  onExitEdit,
+  onRegisterFlush,
 }: CardLibraryProps) {
   const [cards, setCards] = useState<Card[]>([]);
   const [query, setQuery] = useState("");
@@ -61,6 +62,8 @@ export function CardLibrary({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [draft, setDraft] = useState<CardDraft | null>(null);
+  const draftRef = useRef<CardDraft | null>(null);
+  const draftSavePromise = useRef<Promise<boolean> | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Card | null>(null);
@@ -68,6 +71,11 @@ export function CardLibrary({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+
+  const updateDraft = useCallback((next: CardDraft | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,85 +114,182 @@ export function CardLibrary({
   }, [focusCardId]);
 
   useEffect(() => {
-    if (!focusCardId || loading) return;
+    if (directEdit || !focusCardId || loading) return;
     const row = document.getElementById(`card-row-${focusCardId}`);
     row?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [focusCardId, loading, visibleCards]);
+  }, [directEdit, focusCardId, loading, visibleCards]);
 
-  const openNew = useCallback(() => {
-    setDraft({
+  const openNew = useCallback((parentId: string | null = null) => {
+    updateDraft({
       id: null,
       question: "",
       answer: "",
       baseRevision: "",
+      parentId,
+      dirty: false,
     });
     setFormError(null);
     setNotice(null);
-  }, []);
+  }, [updateDraft]);
+
+  useEffect(() => {
+    if (directEdit || newCardParentId === undefined) return;
+    openNew(newCardParentId);
+    onNewCardOpened?.();
+  }, [directEdit, newCardParentId, onNewCardOpened, openNew]);
 
   const openEdit = useCallback((card: Card) => {
-    setDraft({
+    updateDraft({
       id: card.id,
       question: card.question,
       answer: card.answer,
       baseRevision: card.revision,
+      sourceId: card.sourceId,
       sourceLabel: card.sourceLabel,
       sourceQuote: card.sourceQuote,
+      dirty: false,
     });
     setFormError(null);
     setNotice(null);
-  }, []);
+  }, [updateDraft]);
 
-  const closeDraft = useCallback(() => {
-    if (saving) return;
-    setDraft(null);
-    setFormError(null);
-  }, [saving]);
+  useEffect(() => {
+    if (!directEdit || loading || error || draft || !focusCardId) return;
+    const card = cards.find((candidate) => candidate.id === focusCardId);
+    if (card) openEdit(card);
+  }, [cards, directEdit, draft, error, focusCardId, loading, openEdit]);
 
-  const saveDraft = useCallback(async () => {
-    if (!draft || saving) return;
-    if (!draft.question.trim()) {
+  const saveDraft = useCallback(async (): Promise<boolean> => {
+    if (draftSavePromise.current) {
+      const previous = await draftSavePromise.current;
+      if (!previous) return false;
+    }
+    const current = draftRef.current;
+    if (!current) return true;
+
+    const question = current.question.trim();
+    const answer = current.answer.trim();
+    if (!question) {
       setFormError("A question is required.");
-      return;
+      return false;
     }
-    if (!draft.answer.trim()) {
+    if (!answer) {
       setFormError("An answer is required.");
-      return;
+      return false;
     }
 
-    setSaving(true);
-    setFormError(null);
-    try {
-      if (draft.id) {
-        const updated = await updateCard(draft.id, {
-          question: draft.question,
-          answer: draft.answer,
-          baseRevision: draft.baseRevision,
-        });
-        setCards((previous) =>
-          previous.map((card) => (card.id === updated.id ? updated : card)),
-        );
-        setNotice({ text: "Card updated." });
-      } else {
+    if (!current.id) {
+      setSaving(true);
+      setFormError(null);
+      try {
         const created = await createCard({
-          question: draft.question,
-          answer: draft.answer,
-          parentId: newUnder || null,
+          question: current.question,
+          answer: current.answer,
+          parentId: current.parentId ?? null,
         });
         const card = created.cards[0];
         if (card) {
           setCards((previous) => [...previous, card]);
           setNotice({ text: "Card created.", batchId: created.batch.id });
         }
+        updateDraft(null);
+        onChanged();
+        return true;
+      } catch (caught) {
+        setFormError(errorMessage(caught, "Could not save this card."));
+        return false;
+      } finally {
+        setSaving(false);
       }
-      setDraft(null);
-      onChanged();
-    } catch (caught) {
-      setFormError(errorMessage(caught, "Could not save this card."));
-    } finally {
-      setSaving(false);
     }
-  }, [draft, newUnder, onChanged, saving]);
+
+    if (!current.dirty) return true;
+
+    const cardId = current.id;
+    const baseRevision = current.baseRevision;
+    setSaving(true);
+    setFormError(null);
+    const save = (async (): Promise<boolean> => {
+      try {
+        const updated = await updateCard(cardId, {
+          question: current.question,
+          answer: current.answer,
+          baseRevision,
+        });
+        setCards((previous) =>
+          previous.map((card) => (card.id === updated.id ? updated : card)),
+        );
+        const latest = draftRef.current;
+        if (latest?.id === updated.id) {
+          updateDraft({
+            ...latest,
+            baseRevision: updated.revision,
+            dirty:
+              latest.question.trim() !== updated.question ||
+              latest.answer.trim() !== updated.answer,
+          });
+        }
+        onChanged();
+        return true;
+      } catch (caught) {
+        setFormError(errorMessage(caught, "Could not save this card."));
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    })();
+
+    draftSavePromise.current = save;
+    try {
+      return await save;
+    } finally {
+      if (draftSavePromise.current === save) draftSavePromise.current = null;
+    }
+  }, [onChanged, updateDraft]);
+
+  const flushDraft = useCallback(async (): Promise<boolean> => {
+    if (draftSavePromise.current) {
+      const previous = await draftSavePromise.current;
+      if (!previous) return false;
+    }
+    const current = draftRef.current;
+    if (!current || !current.id || !current.dirty) return true;
+    return saveDraft();
+  }, [saveDraft]);
+
+  const closeDraft = useCallback(async () => {
+    if (saving && !draftRef.current?.id) return;
+    if (!(await flushDraft())) return;
+    updateDraft(null);
+    setFormError(null);
+  }, [flushDraft, saving, updateDraft]);
+
+  useEffect(() => {
+    if (!draft?.id || !draft.dirty || saving || formError) return;
+    const timer = window.setTimeout(() => {
+      void saveDraft();
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [draft?.answer, draft?.dirty, draft?.id, draft?.question, formError, saveDraft, saving]);
+
+  useEffect(() => {
+    onRegisterFlush?.(flushDraft);
+    return () => onRegisterFlush?.(null);
+  }, [flushDraft, onRegisterFlush]);
+
+  const handleField = useCallback(
+    (field: "question" | "answer", value: string) => {
+      const current = draftRef.current;
+      if (!current) return;
+      updateDraft({
+        ...current,
+        [field]: value,
+        ...(current.id ? { dirty: true } : {}),
+      });
+      setFormError(null);
+    },
+    [updateDraft],
+  );
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget || deleting) return;
@@ -220,6 +325,167 @@ export function CardLibrary({
     }
   }, [load, notice, onChanged, undoing]);
 
+  const editorForm = draft ? (
+    <div
+      className={`card-editor ${directEdit ? "is-page" : ""}`}
+      role={directEdit ? undefined : "dialog"}
+      aria-modal={directEdit ? undefined : true}
+      aria-labelledby="card-editor-title"
+    >
+      <div className="card-editor-head">
+        <div>
+          <span className="eyebrow">
+            {directEdit ? "Card" : draft.id ? "Edit card" : "Manual card"}
+          </span>
+          <h2 id="card-editor-title">
+            {directEdit
+              ? "Question and answer"
+              : draft.id
+                ? "Edit question and answer"
+                : "Write a card"}
+          </h2>
+        </div>
+        {!directEdit && (
+          <button
+            type="button"
+            className="card-editor-close"
+            onClick={() => void closeDraft()}
+            aria-label="Close card editor"
+          >
+            ×
+          </button>
+        )}
+      </div>
+
+      {draft.sourceLabel && (
+        <div className="card-editor-source">
+          <div className="card-editor-source-head">
+            <span>{draft.sourceLabel}</span>
+            {draft.sourceId && onOpenSource && (
+              <button
+                type="button"
+                className="card-editor-source-open"
+                onClick={() => onOpenSource(draft.sourceId as string)}
+                disabled={Boolean(
+                  draft.sourceId &&
+                    sourceAvailable &&
+                    !sourceAvailable(draft.sourceId),
+                )}
+                title={
+                  sourceAvailable && !sourceAvailable(draft.sourceId)
+                    ? "The source document is no longer in the library"
+                    : "Open the source document"
+                }
+              >
+                {sourceAvailable && !sourceAvailable(draft.sourceId)
+                  ? "Source unavailable"
+                  : "Open source"}
+              </button>
+            )}
+          </div>
+          {draft.sourceQuote && <blockquote>{draft.sourceQuote}</blockquote>}
+        </div>
+      )}
+
+      <label className="card-editor-field">
+        <span>Question</span>
+        <textarea
+          value={draft.question}
+          onChange={(event) => handleField("question", event.target.value)}
+          maxLength={CARD_LIMITS.question}
+          rows={3}
+          autoFocus
+          placeholder="What should you be able to recall?"
+        />
+      </label>
+      <label className="card-editor-field">
+        <span>Answer</span>
+        <textarea
+          value={draft.answer}
+          onChange={(event) => handleField("answer", event.target.value)}
+          maxLength={CARD_LIMITS.answer}
+          rows={6}
+          placeholder="A clear, self-contained answer."
+        />
+      </label>
+
+      {formError && (
+        <p className="card-editor-error" role="alert">
+          {formError}
+        </p>
+      )}
+
+      <div className="card-editor-actions">
+        {!directEdit && (
+          <button
+            type="button"
+            className="card-editor-cancel"
+            onClick={() => void closeDraft()}
+          >
+            {draft.id ? "Done" : "Cancel"}
+          </button>
+        )}
+        {draft.id ? (
+          <span
+            className={`card-editor-save-state${formError ? " is-error" : ""}`}
+            role="status"
+          >
+            {saving
+              ? "Saving…"
+              : formError
+                ? "Not saved"
+                : draft.dirty
+                  ? "Unsaved changes"
+                  : "Saved"}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="card-editor-save"
+            onClick={() => void saveDraft()}
+            disabled={saving}
+          >
+            {saving ? "Saving…" : "Create card"}
+          </button>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  if (directEdit) {
+    return (
+      <div className="card-document-wrap">
+        {notice && (
+          <div className="card-library-notice" role="status">
+            <span>{notice.text}</span>
+          </div>
+        )}
+        {error ? (
+          <div className="card-library-error" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={() => void load()}>
+              Retry
+            </button>
+          </div>
+        ) : loading ? (
+          <div className="card-library-empty">Opening card…</div>
+        ) : editorForm ? (
+          editorForm
+        ) : focusCardId && cards.some((card) => card.id === focusCardId) ? (
+          <div className="card-library-empty">Opening card…</div>
+        ) : (
+          <div className="card-library-empty">
+            <h2>Card not found</h2>
+            <p>It may have been deleted from the card library.</p>
+            <button type="button" className="card-library-new" onClick={onExitEdit}>
+              All cards
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="card-library">
       <div className="card-library-head">
@@ -229,16 +495,12 @@ export function CardLibrary({
             {cards.length} {cards.length === 1 ? "card" : "cards"}
           </h1>
           <p>
-            Cards are separate from topics. Review schedules use FSRS-7; manual cards work
-            without a model.
+            Cards use FSRS-7; topics use a fixed review ladder. The unified Review
+            interleaves both; manual cards work without a model.
           </p>
         </div>
         <div className="card-library-head-actions">
-          <button type="button" className="card-library-review" onClick={onReview}>
-            Review due
-            {dueCount > 0 && <span className="review-count">{dueCount}</span>}
-          </button>
-          <button type="button" className="card-library-new" onClick={openNew}>
+          <button type="button" className="card-library-new" onClick={() => openNew()}>
             New card
           </button>
         </div>
@@ -255,11 +517,6 @@ export function CardLibrary({
           />
         </label>
         <div className="card-library-tools-side">
-          <BranchSelect
-            value={newUnder}
-            options={branchOptions}
-            onChange={onNewUnderChange}
-          />
           <span className="card-library-count">
             {query.trim()
               ? `${visibleCards.length} of ${cards.length}`
@@ -299,7 +556,7 @@ export function CardLibrary({
               : "Try a different search."}
           </p>
           {cards.length === 0 && (
-            <button type="button" className="card-library-new" onClick={openNew}>
+            <button type="button" className="card-library-new" onClick={() => openNew()}>
               New card
             </button>
           )}
@@ -364,89 +621,9 @@ export function CardLibrary({
         </div>
       )}
 
-      {draft && (
+      {editorForm && !directEdit && (
         <div className="dialog-backdrop" role="presentation">
-          <div
-            className="card-editor"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="card-editor-title"
-          >
-            <div className="card-editor-head">
-              <div>
-                <span className="eyebrow">{draft.id ? "Edit card" : "Manual card"}</span>
-                <h2 id="card-editor-title">
-                  {draft.id ? "Edit question and answer" : "Write a card"}
-                </h2>
-              </div>
-              <button
-                type="button"
-                className="card-editor-close"
-                onClick={closeDraft}
-                aria-label="Close card editor"
-                disabled={saving}
-              >
-                ×
-              </button>
-            </div>
-
-            {draft.sourceLabel && (
-              <div className="card-editor-source">
-                <span>{draft.sourceLabel}</span>
-                {draft.sourceQuote && <blockquote>{draft.sourceQuote}</blockquote>}
-              </div>
-            )}
-
-            <label className="card-editor-field">
-              <span>Question</span>
-              <textarea
-                value={draft.question}
-                onChange={(event) =>
-                  setDraft((current) =>
-                    current ? { ...current, question: event.target.value } : current,
-                  )
-                }
-                maxLength={CARD_LIMITS.question}
-                rows={3}
-                autoFocus
-                placeholder="What should you be able to recall?"
-              />
-            </label>
-            <label className="card-editor-field">
-              <span>Answer</span>
-              <textarea
-                value={draft.answer}
-                onChange={(event) =>
-                  setDraft((current) =>
-                    current ? { ...current, answer: event.target.value } : current,
-                  )
-                }
-                maxLength={CARD_LIMITS.answer}
-                rows={6}
-                placeholder="A clear, self-contained answer."
-              />
-            </label>
-
-            {formError && (
-              <p className="card-editor-error" role="alert">
-                {formError}
-              </p>
-            )}
-
-            <div className="card-editor-actions">
-              <button type="button" className="card-editor-cancel" onClick={closeDraft}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="card-editor-save"
-                onClick={() => void saveDraft()}
-                disabled={saving}
-              >
-                {saving ? "Saving…" : draft.id ? "Save changes" : "Create card"}
-              </button>
-            </div>
-          </div>
+          {editorForm}
         </div>
       )}
 

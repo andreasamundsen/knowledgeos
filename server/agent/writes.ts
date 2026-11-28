@@ -1,4 +1,4 @@
-import { documentLabel, type DocKind } from "../../src/data";
+import { documentTitle, type DocKind } from "../../src/data";
 import {
   BundleStore,
   ConflictError,
@@ -212,5 +212,5 @@ function assertRevision(document: StoredDoc, baseRevision: string): void {
 }
 
 function labelFor(document: StoredDoc): string {
-  return documentLabel(document.content, document.title || "Untitled");
+  return documentTitle(document, "Untitled");
 }

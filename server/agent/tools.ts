@@ -1,4 +1,5 @@
-import { buildDocumentTree, documentLabel, type DocKind } from "../../src/data";
+import { buildDocumentTree, documentTitle, type DocKind } from "../../src/data";
+import { CARD_BATCH_LIMIT } from "../../src/cards";
 import type { ChatCitation } from "../librarian/answer";
 import type { LlmTool } from "../librarian/model";
 import type { ReviewQueue } from "../../src/review";
@@ -15,7 +16,6 @@ import { MAX_WRITE_CHARS, type AgentWrites, type WriteResult } from "./writes";
 import type { AgentCardWrites } from "./card-writes";
 
 const MAX_READ_CHARS = 20_000;
-const MAX_CARDS_PER_CALL = 12;
 const DOC_KINDS: DocKind[] = ["Note", "Proposition", "Source", "Guide", "Topic"];
 
 export interface AgentEdit {
@@ -335,7 +335,9 @@ export const AGENT_WRITE_TOOLS: LlmTool[] = [
     function: {
       name: "create_cards",
       description:
-        "Create review cards (question and answer pairs) from one exact, unique passage in a document. The source is not modified. Use this only when the user asks for cards or flashcards; keep each answer grounded in the passage, and create at most 12 cards per call.",
+        "Create review cards (question and answer pairs) from one exact, unique passage in a document. The source is not modified. Use this only when the user asks for cards or flashcards; keep each answer grounded in the passage, and create at most " +
+        CARD_BATCH_LIMIT +
+        " cards per call.",
       parameters: {
         type: "object",
         properties: {
@@ -356,7 +358,7 @@ export const AGENT_WRITE_TOOLS: LlmTool[] = [
           cards: {
             type: "array",
             minItems: 1,
-            maxItems: MAX_CARDS_PER_CALL,
+            maxItems: CARD_BATCH_LIMIT,
             description: "Question and answer pairs grounded in the quote.",
             items: {
               type: "object",
@@ -686,9 +688,9 @@ export async function executeAgentTool(
         if (!Array.isArray(args.cards) || args.cards.length === 0) {
           throw new ValidationError("At least one card is required.");
         }
-        if (args.cards.length > MAX_CARDS_PER_CALL) {
+        if (args.cards.length > CARD_BATCH_LIMIT) {
           throw new ValidationError(
-            `Create at most ${MAX_CARDS_PER_CALL} cards at a time.`,
+            `Create at most ${CARD_BATCH_LIMIT} cards at a time.`,
           );
         }
         const inputs = args.cards.map((raw, index) => {
@@ -869,8 +871,8 @@ function kindArg(value: unknown): DocKind | undefined {
   return value as DocKind;
 }
 
-function labelFor(doc: Pick<StoredDoc, "content" | "title">): string {
-  return documentLabel(doc.content, doc.title || "Untitled");
+function labelFor(doc: Pick<StoredDoc, "content" | "title" | "hasTitle">): string {
+  return documentTitle(doc, "Untitled");
 }
 
 function stringArg(value: unknown, name: string, max: number): string {

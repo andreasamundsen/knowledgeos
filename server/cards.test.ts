@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CARD_BATCH_LIMIT } from "../src/cards";
 import { CardConflictError, CardStore } from "./cards";
 
 let root: string;
@@ -42,11 +43,13 @@ describe("CardStore", () => {
       store.createMany(source, [{ question: " ", answer: "Answer" }]),
     ).rejects.toThrow("question is required");
 
-    const tooMany = Array.from({ length: 13 }, (_, index) => ({
+    const tooMany = Array.from({ length: CARD_BATCH_LIMIT + 1 }, (_, index) => ({
       question: `Question ${index}`,
       answer: "Answer",
     }));
-    await expect(store.createMany(source, tooMany)).rejects.toThrow("at most 12");
+    await expect(store.createMany(source, tooMany)).rejects.toThrow(
+      `at most ${CARD_BATCH_LIMIT}`,
+    );
   });
 
   it("removes a batch of cards", async () => {

@@ -1,4 +1,4 @@
-import { documentLabel } from "../../src/data";
+import { documentTitle } from "../../src/data";
 import type { ChatCitation, ChatTurn } from "../librarian/answer";
 import {
   streamCompletionWithTools,
@@ -23,7 +23,7 @@ import {
 import type { AgentWrites } from "./writes";
 import type { AgentCardWrites } from "./card-writes";
 
-const MAX_AGENT_STEPS = 6;
+const MAX_AGENT_STEPS = 8;
 const MAX_TOOL_CALLS = 12;
 
 export interface AgentToolStart {
@@ -200,7 +200,7 @@ export function buildAgentMessages(
   const active = activeDoc
     ? `\n\nThe user currently has this document open: ${JSON.stringify({
         id: activeDoc.id,
-        label: documentLabel(activeDoc.content, activeDoc.title || "Untitled"),
+        label: documentTitle(activeDoc, "Untitled"),
       })}. If the user says "this document", "the open note", or similar, use read_document with that ID.`
     : "";
 

@@ -1,4 +1,4 @@
-import { documentLabel, type Doc } from "../../src/data";
+import { documentTitle, type Doc } from "../../src/data";
 
 export interface Passage {
   docId: string;
@@ -35,7 +35,7 @@ export function chunkDocument(doc: Doc): Passage[] {
     for (const piece of splitLong(normalized)) {
       passages.push({
         docId: doc.id,
-        title: documentLabel(doc.content, doc.title || "Untitled note"),
+        title: documentTitle(doc, "Untitled note"),
         fileName: doc.fileName ?? "",
         heading,
         text: piece,

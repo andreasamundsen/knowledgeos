@@ -47,7 +47,7 @@ describe("LibraryIndex", () => {
     const hits = index.search("Why keep a review history?");
     expect(hits[0]?.docId).toBe("doc_reading_list");
     expect(hits[0]?.text).toContain("review history");
-    expect(hits[0]?.title).toContain("SuperMemo");
+    expect(hits[0]?.title).toBe("Reading list — spaced repetition");
   });
 
   it("finds a different document for a different concept", () => {

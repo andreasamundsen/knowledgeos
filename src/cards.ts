@@ -1,7 +1,8 @@
 /**
  * Cards are the reviewable unit generated from a source passage or authored
  * directly in the card library. They live in a sidecar file, not in the
- * document tree, so the topic queue and the card queue stay independent.
+ * document tree. Their FSRS schedule stays separate from the topic ladder, but
+ * the Review session interleaves due cards and due topics.
  */
 export const CARD_SCHEDULE_VERSION = "fsrs-7";
 export const CARD_SCHEDULER = "FSRS-7";
@@ -13,6 +14,13 @@ export const CARD_LIMITS = {
   question: 2_000,
   answer: 4_000,
 } as const;
+
+/**
+ * Maximum cards accepted by one create_cards call. Keep the agent tool schema
+ * and the server-side CardStore on the same limit; larger requests must be
+ * split into separate exact-quote batches.
+ */
+export const CARD_BATCH_LIMIT = 30;
 
 export type CardGrade = "again" | "hard" | "good" | "easy";
 export const CARD_GRADES: CardGrade[] = ["again", "hard", "good", "easy"];

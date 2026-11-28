@@ -17,6 +17,7 @@ const {
   sanitizeContextPayload: (payload: unknown) => {
     kind: string;
     docId: string;
+    cardId: string;
     label: string;
     fileName: string;
     selection: string;
@@ -39,7 +40,7 @@ describe("desktop context menus", () => {
     expect(revealLabel("linux")).toBe("Show in Folder");
   });
 
-  it("builds a library menu without document-body actions", () => {
+  it("builds a library menu with creation actions and without document-body actions", () => {
     const items = buildContextMenu(
       { kind: "library", fileName: "topic.md", selection: "selected words" },
       "win32",
@@ -49,7 +50,8 @@ describe("desktop context menus", () => {
         item.type === "separator" ? "separator" : (item.label ?? item.role),
       ),
     ).toEqual([
-      "Open document",
+      "Create new document",
+      "Create new card",
       "separator",
       "Copy citation",
       "Copy file path",
@@ -57,7 +59,21 @@ describe("desktop context menus", () => {
       "separator",
       "Delete document…",
     ]);
+    expect(items.some((item) => item.label === "Open document")).toBe(false);
     expect(items.some((item) => item.command === "extract")).toBe(false);
+  });
+
+  it("builds a card-row menu with creation actions", () => {
+    const items = buildContextMenu({ kind: "library-card" }, "win32");
+    expect(
+      items.map((item) =>
+        item.type === "separator" ? "separator" : (item.label ?? item.role),
+      ),
+    ).toEqual([
+      "Create new document",
+      "Create new card",
+    ]);
+    expect(items.some((item) => item.label === "Open card")).toBe(false);
   });
 
   it("only offers extraction for a document selection", () => {
@@ -73,6 +89,9 @@ describe("desktop context menus", () => {
     });
     expect(withSelection.map((item) => item.label)).toContain(
       "Extract selected text as topic",
+    );
+    expect(withSelection.map((item) => item.label)).toContain(
+      "Set selected text as document title",
     );
     expect(withSelection.map((item) => item.label)).toContain(
       "Copy quote with citation",
@@ -100,11 +119,13 @@ describe("desktop context menus", () => {
     expect(editorWithSelection.map((item) => item.label)).toEqual(
       expect.arrayContaining([
         "Extract selected text as topic",
+        "Set selected text as document title",
         "Make cards from selected text",
         "Search library for selection",
       ]),
     );
     expect(editorWithSelection.some((item) => item.command === "extract")).toBe(true);
+    expect(editorWithSelection.some((item) => item.command === "set-title")).toBe(true);
     expect(editorWithSelection.some((item) => item.command === "cards")).toBe(true);
     expect(editorWithSelection.filter((item) => item.role)).toHaveLength(6);
     expect(editable.filter((item) => item.role)).toHaveLength(6);
@@ -112,16 +133,18 @@ describe("desktop context menus", () => {
 
   it("sanitizes payloads before they reach the main process", () => {
     const payload = sanitizeContextPayload({
-      kind: "document",
+      kind: "library-card",
       docId: 7,
+      cardId: 9,
       label: "A label",
       fileName: "nested/topic.md",
       selection: " selection ",
       heading: 12,
     });
     expect(payload).toMatchObject({
-      kind: "document",
+      kind: "library-card",
       docId: "",
+      cardId: "",
       label: "A label",
       fileName: "",
       selection: " selection ",

@@ -1,4 +1,4 @@
-import { documentLabel, firstParagraph, type Doc } from "./data";
+import { documentTitle, firstParagraph, type Doc } from "./data";
 
 export interface SourceExtract {
   id: string;
@@ -133,7 +133,7 @@ export function collectSourceExtracts(
       const quote = (selector?.quote ?? firstParagraph(doc.content)).trim();
       return {
         id: doc.id,
-        label: documentLabel(doc.content, "Extract"),
+        label: documentTitle(doc, "Extract"),
         quote,
         prefix: selector?.prefix ?? "",
         suffix: selector?.suffix ?? "",

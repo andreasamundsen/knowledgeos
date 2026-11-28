@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
+  CARD_BATCH_LIMIT,
   CARD_LIMITS,
   type Card,
   type CardInput,
@@ -11,7 +12,7 @@ import { NotFoundError, ValidationError } from "./store";
 
 const MAX_QUESTION = CARD_LIMITS.question;
 const MAX_ANSWER = CARD_LIMITS.answer;
-const MAX_CARDS = 12;
+const MAX_CARDS = CARD_BATCH_LIMIT;
 
 export class CardConflictError extends Error {
   status = 409;

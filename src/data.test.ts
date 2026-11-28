@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildDocumentTree, documentLabel, type Doc } from "./data";
+import {
+  buildDocumentTree,
+  documentLabel,
+  documentTitle,
+  type Doc,
+} from "./data";
 
 function doc(id: string, content: string, parent?: string): Doc {
   return {
@@ -22,14 +27,39 @@ function doc(id: string, content: string, parent?: string): Doc {
 }
 
 describe("documentLabel", () => {
-  it("uses the first readable text instead of the stored title", () => {
+  it("uses the first readable text for an untitled document", () => {
     expect(documentLabel("First line of the note.\n\nSecond paragraph.")).toBe(
       "First line of the note.",
     );
     expect(documentLabel("## Heading\n\n- A list item with meaning.")).toBe(
-      "A list item with meaning.",
+      "Heading",
+    );
+    expect(documentLabel("## Training stages\n\nIn pretraining, a model learns.")).toBe(
+      "Training stages",
     );
     expect(documentLabel("   ", "Untitled")).toBe("Untitled");
+  });
+});
+
+describe("documentTitle", () => {
+  it("uses an explicit title when one is stored", () => {
+    expect(
+      documentTitle({
+        title: "Section heading",
+        content: "The body starts here.",
+        hasTitle: true,
+      }),
+    ).toBe("Section heading");
+  });
+
+  it("keeps the first-text fallback for untitled documents", () => {
+    expect(
+      documentTitle({
+        title: "Stale derived title",
+        content: "New first words.\n\nThe body changed.",
+        hasTitle: false,
+      }),
+    ).toBe("New first words.");
   });
 });
 

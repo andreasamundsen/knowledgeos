@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CARD_BATCH_LIMIT } from "../../src/cards";
 import { BundleStore, ConflictError, ValidationError } from "../store";
 import { CardStore } from "../cards";
 import { CardEditHistory } from "../card-edits";
@@ -103,5 +104,54 @@ describe("AgentCardWrites", () => {
     expect(result.edit?.action).toBe("cards");
     expect(result.edit?.target).toBe("cards");
     expect(await cards.list()).toHaveLength(1);
+  });
+
+  it("accepts a 23-card batch and rejects only beyond the shared limit", async () => {
+    const source = await store.create({
+      title: "Large source",
+      content: "A single claim worth testing.",
+    });
+    const docs = await store.list();
+    const context = {
+      docs,
+      index: new LibraryIndex(docs),
+      citations: new CitationRegistry(),
+      cards: writes,
+    };
+    const cardInputs = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        question: `What is claim ${index + 1}?`,
+        answer: `Claim ${index + 1}.`,
+      }));
+
+    const result = await executeAgentTool(
+      "create_cards",
+      {
+        sourceId: source.id,
+        baseRevision: source.revision,
+        quote: "A single claim worth testing.",
+        cards: cardInputs(23),
+      },
+      context,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.summary).toBe("Made 23 cards");
+    expect(await cards.list()).toHaveLength(23);
+
+    const rejected = await executeAgentTool(
+      "create_cards",
+      {
+        sourceId: source.id,
+        baseRevision: source.revision,
+        quote: "A single claim worth testing.",
+        cards: cardInputs(CARD_BATCH_LIMIT + 1),
+      },
+      context,
+    );
+
+    expect(rejected.ok).toBe(false);
+    expect(rejected.content).toContain(`at most ${CARD_BATCH_LIMIT} cards`);
+    expect(await cards.list()).toHaveLength(23);
   });
 });

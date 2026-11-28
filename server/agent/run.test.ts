@@ -1,6 +1,7 @@
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StoredDoc } from "../store";
+import { CARD_BATCH_LIMIT } from "../../src/cards";
 import { LibraryIndex } from "../librarian/retrieval";
 import {
   AGENT_READ_TOOLS,
@@ -79,6 +80,11 @@ describe("document tools", () => {
     expect(read?.function.parameters).toHaveProperty("properties.id");
     const skill = AGENT_READ_TOOLS.find((tool) => tool.function.name === "read_skill");
     expect(skill?.function.parameters).toHaveProperty("properties.id");
+    const cardTool = AGENT_WRITE_TOOLS.find((tool) => tool.function.name === "create_cards");
+    const cardParameters = cardTool?.function.parameters as
+      | { properties?: { cards?: { maxItems?: number } } }
+      | undefined;
+    expect(cardParameters?.properties?.cards?.maxItems).toBe(CARD_BATCH_LIMIT);
     expect(JSON.stringify(AGENT_TOOLS)).not.toMatch(/delete_document|file_path|write_file/);
   });
 
@@ -95,7 +101,7 @@ describe("document tools", () => {
     expect(ctx.citations.list()[0]).toMatchObject({
       index: 1,
       docId: "doc_spaced_repetition",
-      title: expect.stringContaining("Spaced repetition schedules"),
+      title: "Spaced repetition",
     });
   });
 
@@ -252,5 +258,39 @@ describe("runDocumentAgent", () => {
     expect(requests).toHaveLength(2);
     expect(requests[0]).toContain('"tools"');
     expect(requests[1]).toContain('"role":"tool"');
+  });
+
+  it("finishes after six tool steps without hitting the step limit", async () => {
+    let step = 0;
+    const baseUrl = await startStub((_request, response) => {
+      step += 1;
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      if (step <= 6) {
+        response.write(
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_${step}","type":"function","function":{"name":"list_documents","arguments":"{}"}}]}}]}\n\n`,
+        );
+      } else {
+        response.write(
+          'data: {"choices":[{"delta":{"content":"Finished after the tool steps."}}]}\n\n',
+        );
+      }
+      response.write("data: [DONE]\n\n");
+      response.end();
+    });
+
+    const result = await runDocumentAgent({
+      config: { baseUrl, apiKey: "", model: "test-model" },
+      question: "Keep checking until the task is done.",
+      history: [],
+      docs: [doc()],
+      index: new LibraryIndex([doc()]),
+      onDelta: () => {},
+      onToolStart: () => {},
+      onToolResult: () => {},
+    });
+
+    expect(result.toolCalls).toBe(6);
+    expect(result.answer).toContain("Finished after the tool steps");
+    expect(step).toBe(7);
   });
 });

@@ -1,6 +1,13 @@
 const path = require("node:path");
 
-const CONTEXT_KINDS = new Set(["library", "document", "editor", "editable", "chat"]);
+const CONTEXT_KINDS = new Set([
+  "library",
+  "library-card",
+  "document",
+  "editor",
+  "editable",
+  "chat",
+]);
 
 function normalizeFileName(value) {
   if (typeof value !== "string") return "";
@@ -17,6 +24,7 @@ function sanitizeContextPayload(raw) {
   return {
     kind: CONTEXT_KINDS.has(source.kind) ? source.kind : "document",
     docId: typeof source.docId === "string" ? source.docId.slice(0, 128) : "",
+    cardId: typeof source.cardId === "string" ? source.cardId.slice(0, 128) : "",
     label: typeof source.label === "string" ? source.label.slice(0, 240) : "",
     fileName: normalizeFileName(source.fileName),
     selection:
@@ -42,7 +50,8 @@ function buildContextMenu(payload, platform = process.platform) {
     typeof payload.selection === "string" && payload.selection.trim().length >= 2;
 
   if (payload.kind === "library") {
-    items.push(command("Open document", "open"));
+    items.push(command("Create new document", "new-document"));
+    items.push(command("Create new card", "new-card"));
     items.push(separator);
     items.push(action("Copy citation", "copy-citation"));
     if (hasFile) {
@@ -54,9 +63,16 @@ function buildContextMenu(payload, platform = process.platform) {
     return items;
   }
 
+  if (payload.kind === "library-card") {
+    items.push(command("Create new document", "new-document"));
+    items.push(command("Create new card", "new-card"));
+    return items;
+  }
+
   if (payload.kind === "document") {
     if (hasSelection) {
       items.push(command("Extract selected text as topic", "extract"));
+      items.push(command("Set selected text as document title", "set-title"));
       items.push(command("Search library for selection", "search"));
       items.push(separator);
       items.push(action("Copy quote with citation", "copy-quote"));
@@ -75,6 +91,7 @@ function buildContextMenu(payload, platform = process.platform) {
   if (payload.kind === "editor") {
     if (hasSelection) {
       items.push(command("Extract selected text as topic", "extract"));
+      items.push(command("Set selected text as document title", "set-title"));
       items.push(command("Make cards from selected text", "cards"));
       items.push(command("Search library for selection", "search"));
       items.push(separator);

@@ -71,6 +71,10 @@ function normalizeSelection(text: string): string {
   return text.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Recover the source Markdown for a selected plain-text quote.
  *
@@ -113,9 +117,10 @@ function markdownForSelection(source: string, quote: string): string {
   }
 
   const joined = segments.map((segment) => segment.plain).join(" ");
-  const quoteStart = joined.indexOf(normalizedQuote);
-  if (quoteStart < 0) return quote;
-  const quoteEnd = quoteStart + normalizedQuote.length;
+  const quoteMatch = new RegExp(escapeRegExp(normalizedQuote), "i").exec(joined);
+  if (!quoteMatch) return quote;
+  const quoteStart = quoteMatch.index;
+  const quoteEnd = quoteStart + quoteMatch[0].length;
 
   const first = segments.find(
     (segment) => quoteStart >= segment.start && quoteStart < segment.end,
@@ -271,10 +276,31 @@ export class BundleStore {
     const frontmatter = parsed.data as Record<string, unknown>;
     const fallbackTitle = titleFromFileName(fileName);
     const content = parsed.content.replace(/^\r?\n/, "");
-    const title =
+    const explicitTitle =
       typeof frontmatter.title === "string" && frontmatter.title.trim()
-        ? frontmatter.title
-        : documentLabel(content, fallbackTitle);
+        ? frontmatter.title.trim()
+        : "";
+    const source = parseSource(frontmatter.source);
+    const kind = normalizeKind(frontmatter.type ?? frontmatter.kind);
+    const selector = source?.selector;
+    const manualTitle =
+      frontmatter.titleManual === true || frontmatter.titleManual === "true";
+    const autoQuoteTitle = selector?.quote
+      ? titleFromSelection(selector.quote)
+      : "";
+    const autoHeadingTitle = selector?.heading?.trim().slice(0, 120) || "";
+    // Older extracts wrote a generated title into frontmatter. Keep those
+    // files readable, but do not let that generated title act as a manual
+    // title in the library. New extracts omit title unless explicitly set.
+    const legacyAutoTitle =
+      kind === "Topic" &&
+      Boolean(source) &&
+      Boolean(explicitTitle) &&
+      !manualTitle &&
+      ((Boolean(autoQuoteTitle) && explicitTitle === autoQuoteTitle) ||
+        (Boolean(autoHeadingTitle) && explicitTitle === autoHeadingTitle));
+    const hasTitle = Boolean(explicitTitle) && !legacyAutoTitle;
+    const title = hasTitle ? explicitTitle : documentLabel(content, fallbackTitle);
     const id =
       typeof frontmatter.id === "string" && frontmatter.id
         ? frontmatter.id
@@ -287,14 +313,15 @@ export class BundleStore {
     return {
       id,
       title,
-      kind: normalizeKind(frontmatter.type ?? frontmatter.kind),
+      kind,
       content,
       createdAt: toIso(frontmatter.created, stat.birthtime.toISOString()),
       updatedAt: stat.mtime.toISOString(),
       revision: hash(raw),
       status: typeof frontmatter.status === "string" ? frontmatter.status : "draft",
       fileName,
-      source: parseSource(frontmatter.source),
+      source,
+      hasTitle,
       ...(parentId ? { parentId } : {}),
       frontmatter,
     };
@@ -361,30 +388,37 @@ export class BundleStore {
         throw new ValidationError("A topic extract is limited to 20,000 characters.");
       }
 
-      const normalizedQuote = normalizeSelection(quote);
-      const plainSource = markdownToPlain(source.content);
-      const index = plainSource.indexOf(normalizedQuote);
-      if (index < 0) {
+      const normalizedQuote = normalizeSelection(markdownToPlain(quote));
+      if (!normalizedQuote) {
         throw new ValidationError("The selection no longer matches the source document.");
       }
-      if (plainSource.indexOf(normalizedQuote, index + normalizedQuote.length) >= 0) {
+      const plainSource = markdownToPlain(source.content);
+      const quoteMatches = Array.from(
+        plainSource.matchAll(new RegExp(escapeRegExp(normalizedQuote), "gi")),
+      );
+      if (quoteMatches.length === 0) {
+        throw new ValidationError("The selection no longer matches the source document.");
+      }
+      if (quoteMatches.length > 1) {
         throw new ValidationError(
           "The selection appears more than once in the source. Select more surrounding text to disambiguate it.",
         );
       }
+      const sourceQuote = normalizeSelection(quoteMatches[0][0]);
+      const index = quoteMatches[0].index ?? -1;
 
-      const title = (
-        input.title?.trim() ||
-        titleFromSelection(quote) ||
-        "Extracted topic"
-      ).slice(0, 120);
+      const requestedTitle =
+        typeof input.title === "string" ? input.title.trim().slice(0, 120) : "";
+      const content = markdownForSelection(source.content, sourceQuote);
+      const fileName = await this.uniqueFileName(
+        requestedTitle || documentLabel(content, "Extracted topic"),
+      );
       const now = new Date().toISOString();
-      const fileName = await this.uniqueFileName(title);
       const selector: DocSource["selector"] = {
-        quote: normalizedQuote,
+        quote: sourceQuote,
         prefix: plainSource.slice(Math.max(0, index - 80), index).trimStart(),
         suffix: plainSource
-          .slice(index + normalizedQuote.length, index + normalizedQuote.length + 80)
+          .slice(index + sourceQuote.length, index + sourceQuote.length + 80)
           .trimEnd(),
         ...(input.heading?.trim() ? { heading: input.heading.trim() } : {}),
       };
@@ -398,14 +432,13 @@ export class BundleStore {
       const frontmatter: Record<string, unknown> = {
         id: `doc_${crypto.randomUUID()}`,
         type: "Topic",
-        title,
+        ...(requestedTitle ? { title: requestedTitle, titleManual: true } : {}),
         created: now,
         updated: now,
         status: "draft",
         parentId: source.id,
         source: sourceMeta,
       };
-      const content = markdownForSelection(source.content, normalizedQuote);
       await this.writeDocument(fileName, frontmatter, content);
       return this.readDocument(fileName);
     });
@@ -430,8 +463,13 @@ export class BundleStore {
       };
       if (input.title !== undefined) {
         const requestedTitle = input.title.trim();
-        if (requestedTitle) frontmatter.title = requestedTitle;
-        else delete frontmatter.title;
+        if (requestedTitle) {
+          frontmatter.title = requestedTitle;
+          frontmatter.titleManual = true;
+        } else {
+          delete frontmatter.title;
+          delete frontmatter.titleManual;
+        }
       }
       if (typeof frontmatter.status !== "string") frontmatter.status = "draft";
 

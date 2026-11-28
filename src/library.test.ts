@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Card } from "./cards";
 import type { Doc } from "./data";
 import {
-  buildLibraryBranchOptions,
   buildLibraryTree,
   documentAncestorIds,
   filterLibraryTree,
@@ -176,24 +175,7 @@ describe("filterLibraryTree", () => {
   });
 });
 
-describe("branch options", () => {
-  it("lists every document as a destination with its path and depth", () => {
-    const options = buildLibraryBranchOptions([
-      doc("parent", "Parent label."),
-      doc("child", "Child label.", { parentId: "parent" }),
-    ]);
-
-    expect(options).toEqual([
-      { id: "parent", label: "Parent label.", path: ["Parent label."], depth: 0 },
-      {
-        id: "child",
-        label: "Child label.",
-        path: ["Parent label.", "Child label."],
-        depth: 1,
-      },
-    ]);
-  });
-
+describe("branch ancestors", () => {
   it("returns ancestors for revealing a newly created child", () => {
     const docs = [
       doc("root", "Root."),

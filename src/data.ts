@@ -26,6 +26,8 @@ export interface Doc {
   status?: string;
   fileName?: string;
   source?: DocSource;
+  /** True when frontmatter stores an explicit title; otherwise labels derive from content. */
+  hasTitle?: boolean;
   /** App-owned navigation parent. Extraction provenance stays in `source`. */
   parentId?: string;
 }
@@ -275,24 +277,55 @@ export function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
-export function firstParagraph(text: string): string {
-  const blocks = text
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  const body = blocks.find((block) => !block.startsWith("#")) ?? blocks[0] ?? "";
-  return body
+function cleanTextBlock(block: string): string {
+  return block
     .replace(/^>\s?/gm, "")
     .replace(/[*_`>#]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
+export function firstParagraph(text: string): string {
+  const blocks = text
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  const body = blocks.find((block) => !block.startsWith("#")) ?? blocks[0] ?? "";
+  return cleanTextBlock(body);
+}
+
+/**
+ * A titleless document is labelled by its first readable block, including a
+ * leading heading. This is only a navigation label; it never becomes a title
+ * or changes the document.
+ */
+function firstLabelBlock(text: string): string {
+  const block =
+    text
+      .split(/\n\s*\n/)
+      .map((candidate) => candidate.trim())
+      .find(Boolean) ?? "";
+  return cleanTextBlock(block);
+}
+
 export function documentLabel(content: string, fallback = "Untitled"): string {
-  const body = firstParagraph(content)
+  const body = firstLabelBlock(content)
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
     .trim();
   return body ? truncate(body, 120) : fallback;
+}
+
+/**
+ * The visible document label: use an explicit stored title when one exists,
+ * otherwise keep the live first-text fallback for untitled documents.
+ */
+export function documentTitle(
+  doc: Pick<Doc, "title" | "content" | "hasTitle">,
+  fallback = "Untitled",
+): string {
+  const title = doc.title?.trim();
+  if (doc.hasTitle !== false && title) return truncate(title, 120);
+  return documentLabel(doc.content, fallback);
 }
 
 export interface DocTreeNode {

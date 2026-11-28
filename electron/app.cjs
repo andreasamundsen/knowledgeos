@@ -440,7 +440,12 @@ function createWindow() {
     },
   });
 
-  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.once("ready-to-show", () => {
+    // Open filling the current monitor's work area. Maximize keeps the native
+    // window frame and taskbar available; exclusive fullscreen would not.
+    mainWindow.maximize();
+    mainWindow.show();
+  });
   mainWindow.on("closed", () => {
     mainWindow = null;
   });

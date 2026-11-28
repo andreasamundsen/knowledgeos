@@ -8,7 +8,7 @@ import {
   NotFoundError,
   ValidationError,
 } from "./store";
-import { seedDocs } from "../src/data";
+import { seedDocs, titleFromSelection } from "../src/data";
 
 const roots: string[] = [];
 
@@ -58,6 +58,7 @@ describe("BundleStore", () => {
     expect(created.fileName).toBe("a-new-proposition.md");
     expect(created.id).toMatch(/^doc_/);
     expect(created.kind).toBe("Proposition");
+    expect(created.hasTitle).toBe(true);
     expect(created.content.trim()).toBe("Claims need reasons.");
 
     const files = await fs.readdir(store.documentsDir);
@@ -100,6 +101,7 @@ describe("BundleStore", () => {
     });
 
     expect(created.title).toBe("A document without a title.");
+    expect(created.hasTitle).toBe(false);
     const filePath = path.join(store.documentsDir, created.fileName);
     const raw = await fs.readFile(filePath, "utf8");
     expect(raw).not.toMatch(/^title:/m);
@@ -108,6 +110,7 @@ describe("BundleStore", () => {
       content: "New first words.\n\nThe body changed.",
     });
     expect(updated.title).toBe("New first words.");
+    expect(updated.hasTitle).toBe(false);
     expect(await fs.readFile(filePath, "utf8")).not.toMatch(/^title:/m);
   });
 
@@ -150,6 +153,7 @@ describe("BundleStore", () => {
 
     expect(updated.id).toBe(target.id);
     expect(updated.title).toBe("Revised title");
+    expect(updated.hasTitle).toBe(true);
     expect(updated.content.trim()).toBe("Revised content.");
     expect(updated.createdAt).toBe(target.createdAt);
     expect(updated.revision).not.toBe(target.revision);
@@ -258,15 +262,125 @@ describe("BundleStore", () => {
     expect(child.content.trim()).toBe(
       "1. **Capture** a source without pretending you have understood it.",
     );
-    expect(child.title).toBe("Capture a source without pretending you have understood it");
+    expect(child.hasTitle).toBe(false);
+    expect(child.title).toBe(
+      "Capture a source without pretending you have understood it.",
+    );
     expect(child.source?.id).toBe(source!.id);
     expect(child.source?.title).toBe(source!.title);
     expect(child.source?.selector?.quote).toBe(quote);
     expect(child.source?.selector?.heading).toBe("The loop");
     expect(child.source?.revision).toBe(source!.revision);
 
+    const raw = await fs.readFile(
+      path.join(store.documentsDir, child.fileName),
+      "utf8",
+    );
+    expect(raw).not.toMatch(/^title:/m);
+    expect(raw).not.toMatch(/^titleManual:/m);
+
     const parentAfter = await store.get(source!.id);
     expect(parentAfter?.content).toBe(source!.content);
+  });
+
+  it("matches formatted selections whose rendered headings change case", async () => {
+    const store = await makeStore();
+    const markdown = [
+      "## Training stages",
+      "",
+      "### Pretraining",
+      "",
+      "In pretraining, a model learns from data.",
+      "",
+      "### Instruction tuning",
+      "",
+      "Instruction tuning uses examples.",
+      "",
+      "## Ongoing evaluation",
+      "",
+      "Evaluation is evidence.",
+    ].join("\n");
+    const source = await store.create({ kind: "Note", content: markdown });
+    const selection = [
+      "## Training stages",
+      "",
+      "### PRETRAINING",
+      "",
+      "In pretraining, a model learns from data.",
+      "",
+      "### INSTRUCTION TUNING",
+      "",
+      "Instruction tuning uses examples.",
+      "",
+      "## Ongoing evaluation",
+      "",
+      "Evaluation is evidence.",
+    ].join("\n");
+
+    const child = await store.extract(source.id, {
+      quote: selection,
+      heading: "Ongoing evaluation",
+      baseRevision: source.revision,
+    });
+
+    expect(child.content.trim()).toBe(markdown);
+    expect(child.hasTitle).toBe(false);
+    expect(child.title).toBe("Training stages");
+    expect(child.source?.selector?.quote).toBe(
+      "Training stages Pretraining In pretraining, a model learns from data. Instruction tuning Instruction tuning uses examples. Ongoing evaluation Evaluation is evidence.",
+    );
+  });
+
+  it("prefers an explicit extraction title over the heading", async () => {
+    const store = await makeStore();
+    const source = await store.create({
+      kind: "Note",
+      content: "## The loop\n\nA body sentence for extraction.",
+    });
+
+    const child = await store.extract(source.id, {
+      quote: "A body sentence for extraction.",
+      heading: "The loop",
+      title: "A custom title",
+    });
+
+    expect(child.title).toBe("A custom title");
+    expect(child.hasTitle).toBe(true);
+    expect(child.source?.selector?.heading).toBe("The loop");
+    const raw = await fs.readFile(
+      path.join(store.documentsDir, child.fileName),
+      "utf8",
+    );
+    expect(raw).toMatch(/^titleManual: true$/m);
+  });
+
+  it("ignores an old generated extract title unless it was set manually", async () => {
+    const store = await makeStore();
+    const source = await store.create({
+      kind: "Note",
+      content: "## The loop\n\nA body sentence for extraction.",
+    });
+    const quote = "A body sentence for extraction.";
+    const child = await store.extract(source.id, { quote });
+    const filePath = path.join(store.documentsDir, child.fileName);
+    const raw = await fs.readFile(filePath, "utf8");
+    const autoTitle = titleFromSelection(quote);
+    await fs.writeFile(
+      filePath,
+      raw.replace(/^---\n/, `---\ntitle: ${JSON.stringify(autoTitle)}\n`),
+      "utf8",
+    );
+
+    const legacy = await store.get(child.id);
+    expect(legacy?.title).toBe("A body sentence for extraction.");
+    expect(legacy?.hasTitle).toBe(false);
+
+    const manuallyTitled = await store.update(child.id, {
+      title: "A chosen title",
+      baseRevision: legacy?.revision,
+    });
+    expect(manuallyTitled.hasTitle).toBe(true);
+    expect(manuallyTitled.title).toBe("A chosen title");
   });
 
   it("preserves heading formatting and paragraph breaks in an extract", async () => {

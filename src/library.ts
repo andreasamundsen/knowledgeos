@@ -1,5 +1,5 @@
 import type { Card } from "./cards";
-import { documentLabel, type Doc } from "./data";
+import type { Doc } from "./data";
 
 /**
  * The library is one navigable tree of documents and cards. Documents may
@@ -32,13 +32,6 @@ export interface LibraryCardNode {
 
 export type LibraryNode = LibraryDocumentNode | LibraryCardNode;
 
-export interface LibraryBranchOption {
-  id: string;
-  label: string;
-  path: string[];
-  depth: number;
-}
-
 function cleanId(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
@@ -61,10 +54,6 @@ function cardParentId(card: Card, docIds: ReadonlySet<string>): string | null {
   if (source && docIds.has(source)) return source;
 
   return null;
-}
-
-function documentLabelFor(doc: Doc): string {
-  return documentLabel(doc.content, "Untitled");
 }
 
 function nodeMatches(node: LibraryNode, needle: string): boolean {
@@ -220,27 +209,6 @@ export function filterLibraryTree(nodes: LibraryNode[], query: string): LibraryN
   };
 
   return nodes.map(filterNode).filter((node): node is LibraryNode => node !== null);
-}
-
-export function buildLibraryBranchOptions(docs: Doc[]): LibraryBranchOption[] {
-  const options: LibraryBranchOption[] = [];
-  const visit = (nodes: LibraryNode[], ancestors: string[]) => {
-    for (const node of nodes) {
-      if (node.kind !== "document") continue;
-      const label = documentLabelFor(node.doc);
-      const path = [...ancestors, label];
-      options.push({
-        id: node.id,
-        label,
-        path,
-        depth: node.depth,
-      });
-      visit(node.children, path);
-    }
-  };
-
-  visit(buildLibraryTree(docs, []), []);
-  return options;
 }
 
 /**

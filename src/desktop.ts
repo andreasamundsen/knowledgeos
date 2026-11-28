@@ -1,5 +1,6 @@
 export type DesktopContextKind =
   | "library"
+  | "library-card"
   | "document"
   | "editor"
   | "editable"
@@ -8,13 +9,21 @@ export type DesktopContextKind =
 export type DesktopContextPayload = {
   kind: DesktopContextKind;
   docId?: string;
+  cardId?: string;
   label?: string;
   fileName?: string;
   selection?: string;
   heading?: string;
 };
 
-export type DesktopCommand = "open" | "delete" | "extract" | "search" | "cards";
+export type DesktopCommand =
+  | "new-document"
+  | "new-card"
+  | "delete"
+  | "extract"
+  | "set-title"
+  | "search"
+  | "cards";
 
 export type DesktopBridge = {
   readonly isElectron: true;

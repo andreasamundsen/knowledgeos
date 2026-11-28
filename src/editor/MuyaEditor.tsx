@@ -72,6 +72,7 @@ const MuyaEditor = forwardRef<MuyaEditorHandle, MuyaEditorProps>(function MuyaEd
     let cancelled = false;
     let emitChange: (() => void) | null = null;
     let shortcutHandler: ((event: KeyboardEvent) => void) | null = null;
+    let beforeInputHandler: ((event: InputEvent) => void) | null = null;
 
     // Muya replaces its mount node with an editable div. Mount it into a
     // child that React does not own, so React never tries to reconcile
@@ -109,13 +110,34 @@ const MuyaEditor = forwardRef<MuyaEditorHandle, MuyaEditorProps>(function MuyaEd
       editor.init();
       editorRef.current = editor;
 
-      // @muyajs/core 0.2.0 maps formatting shortcuts by exact event.key,
-      // while Chromium reports Ctrl+B as "B". Forward a normalized keydown
-      // to Muya so the documented inline-format shortcuts work on Windows.
+      // Muya keeps its own JSON history, but @muyajs/core 0.2.0 does not bind
+      // undo/redo keys. Chromium's native contenteditable undo only rewinds the
+      // last DOM character and leaves Muya's document model out of sync, so use
+      // Muya's history instead. Keep the existing formatting-shortcut forwarding
+      // for the Windows key normalization below.
       shortcutHandler = (event: KeyboardEvent) => {
-        if (!event.isTrusted || (!event.ctrlKey && !event.metaKey)) return;
-        if (event.altKey || event.shiftKey) return;
+        if (!event.isTrusted || event.isComposing) return;
+        if (!event.ctrlKey && !event.metaKey) return;
+        if (event.altKey) return;
         const key = event.key.toLowerCase();
+        const target = event.target;
+        if (target instanceof HTMLElement && target.closest("input, textarea")) return;
+
+        if (key === "z") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.shiftKey) editor?.redo();
+          else editor?.undo();
+          return;
+        }
+        if (key === "y" && !event.shiftKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          editor?.redo();
+          return;
+        }
+
+        if (event.shiftKey) return;
         if (!["b", "i", "u", "d", "e", "l"].includes(key)) return;
         const selection = window.getSelection();
         if (!selection || selection.isCollapsed) return;
@@ -133,6 +155,15 @@ const MuyaEditor = forwardRef<MuyaEditorHandle, MuyaEditorProps>(function MuyaEd
         );
       };
       editor.domNode.addEventListener("keydown", shortcutHandler, true);
+      beforeInputHandler = (event: InputEvent) => {
+        if (event.target instanceof HTMLElement && event.target.closest("input, textarea")) return;
+        if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.inputType === "historyUndo") editor?.undo();
+        else editor?.redo();
+      };
+      editor.domNode.addEventListener("beforeinput", beforeInputHandler, true);
 
       if (pendingMarkdownRef.current !== null) {
         const pending = pendingMarkdownRef.current;
@@ -158,6 +189,7 @@ const MuyaEditor = forwardRef<MuyaEditorHandle, MuyaEditorProps>(function MuyaEd
           editor.off("blur", emitChange);
         }
         if (shortcutHandler) editor.domNode.removeEventListener("keydown", shortcutHandler, true);
+        if (beforeInputHandler) editor.domNode.removeEventListener("beforeinput", beforeInputHandler, true);
         editor.destroy();
         if (editorRef.current === editor) editorRef.current = null;
       } else {

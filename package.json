@@ -1,7 +1,7 @@
 {
   "name": "knowledge-os",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.17",
   "description": "A local-first knowledge library with a librarian chat.",
   "productName": "Knowledge OS",
   "author": "Knowledge OS",

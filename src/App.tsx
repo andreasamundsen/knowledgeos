@@ -39,12 +39,13 @@ import {
   undoCardBatch,
   undoEdit,
   updateDocument,
+  updateCard,
   updateProjectMemory,
   updateProjectSkill,
   type ModelStatus,
 } from "./api";
 import {
-  documentLabel,
+  documentTitle,
   formatRelative,
   makeId,
   seedMessages,
@@ -52,20 +53,19 @@ import {
   type ChatMessage,
   type Doc,
 } from "./data";
-import type { ReviewQueue, ReviewQueueItem } from "./review";
+import type { ReviewSession, ReviewSessionEntry } from "./review-session";
+import { buildReviewSession } from "./review-session";
 import {
   CARD_GRADES,
   CARD_GRADE_LABELS,
+  CARD_LIMITS,
   type Card,
   type CardGrade,
-  type CardQueue,
   type CardQueueItem,
   type CardReviewResult,
 } from "./cards";
 import { CardLibrary } from "./CardLibrary";
-import { BranchSelect } from "./BranchSelect";
 import {
-  buildLibraryBranchOptions,
   buildLibraryTree,
   documentAncestorIds,
   filterLibraryTree,
@@ -79,8 +79,10 @@ import {
 } from "./project";
 import type { DesktopContextKind, DesktopContextPayload } from "./desktop";
 import { renderMarkdown } from "./markdown";
+import { citedCitations } from "./citations";
 import { collectSourceExtracts } from "./extractions";
 import { SourceExtractions } from "./SourceExtractions";
+import { useTextFieldUndo } from "./text-history";
 
 const MuyaEditor = lazy(() => import("./editor/MuyaEditor"));
 
@@ -103,11 +105,50 @@ class RichEditorBoundary extends Component<
   }
 }
 
+function ReviewCardField({
+  value,
+  onChange,
+  onBlur,
+  readOnly = false,
+  label,
+  maxLength,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onBlur?: () => void;
+  readOnly?: boolean;
+  label: string;
+  maxLength: number;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const field = ref.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }, [value]);
+
+  return (
+    <textarea
+      ref={ref}
+      className="card-review-field"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onBlur={onBlur}
+      readOnly={readOnly}
+      rows={1}
+      maxLength={maxLength}
+      aria-label={label}
+      spellCheck
+    />
+  );
+}
+
 const ACTIVE_KEY = "knowledge-os.active.v1";
 const CHAT_KEY = "knowledge-os.chat.v2";
 const PANELS_KEY = "knowledge-os.panels.v1";
 const PANEL_WIDTHS_KEY = "knowledge-os.panel-widths.v1";
-const NEW_UNDER_KEY = "knowledge-os.new-under.v1";
 const COLLAPSED_KEY = "knowledge-os.collapsed.v1";
 
 type PanelSide = "left" | "right";
@@ -144,9 +185,17 @@ type IconName =
 
 interface PendingSave {
   id: string;
-  patch: Partial<Pick<Doc, "title" | "content" | "kind">>;
+  patch: Partial<Pick<Doc, "title" | "content" | "kind" | "hasTitle">>;
   baseRevision: string;
   timer: number;
+}
+
+interface ReviewCardDraft {
+  cardId: string;
+  question: string;
+  answer: string;
+  baseRevision: string;
+  dirty: boolean;
 }
 
 interface CardDraftNotice {
@@ -164,6 +213,11 @@ interface DocMenuState {
   id: string;
   left: number;
   top: number;
+}
+
+interface SettingsMenuState {
+  left: number;
+  bottom: number;
 }
 
 interface ProjectSkillDraft {
@@ -287,6 +341,20 @@ function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   );
 }
 
+function ExtractCountBadge({ count, stale }: { count: number; stale: number }) {
+  return (
+    <span
+      className="extract-count"
+      title="Passages already extracted from this document"
+    >
+      <Icon name="extract" size={11} />
+      <span>{count}</span>
+      <span>{count === 1 ? "extract" : "extracts"}</span>
+      {stale > 0 && <span className="extract-count-stale">{stale} stale</span>}
+    </span>
+  );
+}
+
 function BrandMark() {
   return (
     <div className="brand-mark" aria-hidden="true">
@@ -302,14 +370,6 @@ function BrandMark() {
 function readSavedActive(): string {
   try {
     return localStorage.getItem(ACTIVE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function readNewUnder(): string {
-  try {
-    return localStorage.getItem(NEW_UNDER_KEY) ?? "";
   } catch {
     return "";
   }
@@ -508,6 +568,8 @@ function MessageView({
               ? "error"
               : "";
 
+  const citations = citedCitations(message.text, message.citations);
+
   return (
     <div className={`msg msg-assistant ${message.mode === "error" ? "is-error" : ""}`}>
       <div className="msg-avatar">
@@ -624,9 +686,9 @@ function MessageView({
           </div>
         )}
 
-        {message.citations && message.citations.length > 0 && (
+        {citations.length > 0 && (
           <div className="citations">
-            {message.citations.map((citation, index) => (
+            {citations.map((citation, index) => (
               <button
                 key={`${citation.label}-${index}`}
                 type="button"
@@ -654,12 +716,12 @@ function MessageView({
 }
 
 export default function App() {
+  useTextFieldUndo();
   const [docs, setDocs] = useState<Doc[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [activeId, setActiveId] = useState<string>(readSavedActive);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
-  const [newUnder, setNewUnder] = useState(readNewUnder);
   const [focusCardId, setFocusCardId] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("write");
   const [panels, setPanels] = useState(readPanels);
@@ -693,30 +755,34 @@ export default function App() {
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractNotice, setExtractNotice] = useState<ExtractNotice | null>(null);
   const [extractStaleCount, setExtractStaleCount] = useState(0);
+  const [reviewExtractStaleCount, setReviewExtractStaleCount] = useState(0);
   const [cardDrafting, setCardDrafting] = useState(false);
   const [cardDraftError, setCardDraftError] = useState<string | null>(null);
   const [cardDraftNotice, setCardDraftNotice] = useState<CardDraftNotice | null>(null);
   const [undoingCardDraft, setUndoingCardDraft] = useState(false);
   const [docMenu, setDocMenu] = useState<DocMenuState | null>(null);
+  const [settingsMenu, setSettingsMenu] = useState<SettingsMenuState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Doc | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [editorFocusToken, setEditorFocusToken] = useState(0);
   const [editorResetToken, setEditorResetToken] = useState(0);
   const [dueCount, setDueCount] = useState(0);
-  const [reviewQueue, setReviewQueue] = useState<ReviewQueue | null>(null);
+  const [reviewSession, setReviewSession] = useState<ReviewSession | null>(null);
   const [reviewIndex, setReviewIndex] = useState(0);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [nextReviewDue, setNextReviewDue] = useState<string | null>(null);
-  const [cardQueue, setCardQueue] = useState<CardQueue | null>(null);
-  const [cardIndex, setCardIndex] = useState(0);
   const [cardRevealed, setCardRevealed] = useState(false);
   const [cardBusy, setCardBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
   const [cardGraded, setCardGraded] = useState(false);
   const [cardGradeResult, setCardGradeResult] = useState<CardReviewResult | null>(null);
-  const [cardView, setCardView] = useState<"review" | "library">("review");
+  const [reviewCardDraft, setReviewCardDraft] = useState<ReviewCardDraft | null>(null);
+  const [reviewCardSaving, setReviewCardSaving] = useState(false);
+  const [reviewCardError, setReviewCardError] = useState<string | null>(null);
+  const [cardView, setCardView] = useState<"library" | "edit">("library");
+  const [newCardParent, setNewCardParent] = useState<string | null | undefined>(undefined);
   const [cardDueCount, setCardDueCount] = useState(0);
   const [nextCardDue, setNextCardDue] = useState<string | null>(null);
   const [projectMemory, setProjectMemory] = useState<ProjectMemory | null>(null);
@@ -735,13 +801,21 @@ export default function App() {
   const [projectDeleteError, setProjectDeleteError] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const readingRef = useRef<HTMLElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const reviewBodyRef = useRef<HTMLDivElement>(null);
   const projectBodyRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const pendingSave = useRef<PendingSave | null>(null);
+  const flushPendingRef = useRef<() => Promise<boolean>>(async () => true);
+  const flushCardEditorRef = useRef<() => Promise<boolean>>(async () => true);
+  const openedReviewTopics = useRef<Set<string>>(new Set());
+  const reviewedCards = useRef<Map<string, CardReviewResult>>(new Map());
+  const reviewCardDraftRef = useRef<ReviewCardDraft | null>(null);
+  const reviewCardSaveTimer = useRef<number | null>(null);
+  const reviewCardSavePromise = useRef<Promise<boolean> | null>(null);
+  const flushReviewCardEditsRef = useRef<() => Promise<boolean>>(async () => true);
   const savingIds = useRef<Set<string>>(new Set());
   const refreshSeq = useRef(0);
   const refreshQueued = useRef(false);
@@ -763,22 +837,27 @@ export default function App() {
   useEffect(() => {
     setExtractStaleCount(0);
   }, [activeDoc?.id, sourceExtracts.length]);
-  const reviewItem: ReviewQueueItem | null =
-    mode === "review" && reviewQueue ? (reviewQueue.items[reviewIndex] ?? null) : null;
+  const reviewEntry: ReviewSessionEntry | null =
+    mode === "review" && reviewSession
+      ? (reviewSession.items[reviewIndex] ?? null)
+      : null;
+  const reviewItem =
+    reviewEntry?.kind === "topic" ? reviewEntry.item : null;
+  const cardItem: CardQueueItem | null =
+    reviewEntry?.kind === "card" ? reviewEntry.item : null;
   const reviewDoc = reviewItem
     ? (docs.find((doc) => doc.id === reviewItem.document.id) ?? reviewItem.document)
     : null;
+  const reviewSourceExtracts = useMemo(
+    () => collectSourceExtracts(docs, reviewDoc?.id, reviewDoc?.revision),
+    [docs, reviewDoc?.id, reviewDoc?.revision],
+  );
+  useEffect(() => {
+    setReviewExtractStaleCount(0);
+  }, [reviewDoc?.id]);
   const reviewComplete =
-    mode === "review" && reviewQueue !== null && reviewIndex >= reviewQueue.items.length;
-  const cardItem: CardQueueItem | null =
-    mode === "cards" && cardView === "review" && cardQueue
-      ? (cardQueue.items[cardIndex] ?? null)
-      : null;
-  const cardComplete =
-    mode === "cards" &&
-    cardView === "review" &&
-    cardQueue !== null &&
-    cardIndex >= cardQueue.items.length;
+    mode === "review" && reviewSession !== null && reviewIndex >= reviewSession.items.length;
+  const reviewDueTotal = dueCount + cardDueCount;
   const cardPreviews = cardItem
     ? cardItem.previews.length > 0
       ? cardItem.previews
@@ -788,6 +867,12 @@ export default function App() {
           intervalDays: 0,
         }))
     : [];
+  const reviewNextSummary = [
+    nextReviewDue ? `Next topic ${formatReviewDate(nextReviewDue)}` : null,
+    nextCardDue ? `Next card ${formatCardDue(nextCardDue)}` : null,
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join(" · ");
   const projectMemoryDirty =
     projectMemory !== null && projectMemoryDraft !== projectMemory.content;
   const menuDoc = docMenu ? (docs.find((doc) => doc.id === docMenu.id) ?? null) : null;
@@ -811,14 +896,6 @@ export default function App() {
     [docs],
   );
 
-  const chooseNewUnder = useCallback(
-    (id: string) => {
-      setNewUnder(id);
-      if (id) expandDocumentPath(id);
-    },
-    [expandDocumentPath],
-  );
-
   const toggleCollapsed = useCallback((id: string) => {
     setCollapsed((previous) => {
       const next = new Set(previous);
@@ -827,8 +904,6 @@ export default function App() {
       return next;
     });
   }, []);
-
-  const branchOptions = useMemo(() => buildLibraryBranchOptions(docs), [docs]);
 
   const appClass = [
     "app",
@@ -863,26 +938,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(NEW_UNDER_KEY, newUnder);
-    } catch {
-      /* ignore */
-    }
-  }, [newUnder]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
     } catch {
       /* ignore */
     }
   }, [collapsed]);
-
-  useEffect(() => {
-    if (loading) return;
-    if (newUnder && !docs.some((doc) => doc.id === newUnder)) {
-      setNewUnder("");
-    }
-  }, [docs, loading, newUnder]);
 
   useEffect(() => {
     setExtractError(null);
@@ -892,7 +952,31 @@ export default function App() {
   useEffect(() => {
     if (mode === "review") reviewBodyRef.current?.scrollTo({ top: 0 });
     if (mode === "project") projectBodyRef.current?.scrollTo({ top: 0 });
-  }, [mode, reviewDoc?.id]);
+  }, [mode, reviewDoc?.id, cardItem?.card.id]);
+
+  useEffect(() => {
+    if (reviewCardSaveTimer.current !== null) {
+      window.clearTimeout(reviewCardSaveTimer.current);
+      reviewCardSaveTimer.current = null;
+    }
+    const card = cardItem?.card ?? null;
+    if (!card) {
+      reviewCardDraftRef.current = null;
+      setReviewCardDraft(null);
+      setReviewCardError(null);
+      return;
+    }
+    const draft: ReviewCardDraft = {
+      cardId: card.id,
+      question: card.question,
+      answer: card.answer,
+      baseRevision: card.revision,
+      dirty: false,
+    };
+    reviewCardDraftRef.current = draft;
+    setReviewCardDraft(draft);
+    setReviewCardError(null);
+  }, [cardItem?.card.id]);
 
   useEffect(() => {
     if (!docMenu) return;
@@ -909,6 +993,26 @@ export default function App() {
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [docMenu]);
+
+  useEffect(() => {
+    if (!settingsMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        (target.closest(".settings-menu") || target.closest(".settings-trigger"))
+      ) {
+        return;
+      }
+      setSettingsMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [settingsMenu]);
+
+  useEffect(() => {
+    if (!panels.left) setSettingsMenu(null);
+  }, [panels.left]);
 
   useEffect(() => {
     if (docMenu && !menuDoc) setDocMenu(null);
@@ -1038,36 +1142,48 @@ export default function App() {
     void refreshCardCount();
   }, [docs.length, loading, refreshCardCount, refreshReviewCount]);
 
-  const openReviewItem = useCallback(async (queue: ReviewQueue, index: number) => {
-    const item = queue.items[index];
-    if (!item) {
+  const openReviewTopicAt = useCallback(async (session: ReviewSession, index: number) => {
+    const entry = session.items[index];
+    if (!entry || entry.kind !== "topic") {
       setReviewIndex(index);
       return;
     }
 
+    const topic = entry.item;
+    if (openedReviewTopics.current.has(topic.document.id)) {
+      setReviewIndex(index);
+      setActiveId(topic.document.id);
+      return;
+    }
     setReviewBusy(true);
     setReviewError(null);
-    setActiveId(item.document.id);
+    setReviewIndex(index);
+    setActiveId(topic.document.id);
     try {
-      const result = await openReviewTopic(item.document.id);
-      setReviewQueue((previous) => {
+      const result = await openReviewTopic(topic.document.id);
+      openedReviewTopics.current.add(topic.document.id);
+      setDocs((previous) =>
+        previous.map((doc) => (doc.id === result.document.id ? result.document : doc)),
+      );
+      setReviewSession((previous) => {
         if (!previous) return previous;
         return {
           ...previous,
-          items: previous.items.map((candidate, position) =>
-            position === index
-              ? {
-                  ...candidate,
-                  document: result.document,
-                  due: result.schedule.due,
-                  stage: result.schedule.stage,
-                  lastReviewedAt: result.schedule.lastReviewedAt,
-                }
-              : candidate,
-          ),
+          items: previous.items.map((candidate, position) => {
+            if (position !== index || candidate.kind !== "topic") return candidate;
+            return {
+              kind: "topic",
+              item: {
+                ...candidate.item,
+                document: result.document,
+                due: result.schedule.due,
+                stage: result.schedule.stage,
+                lastReviewedAt: result.schedule.lastReviewedAt,
+              },
+            };
+          }),
         };
       });
-      setReviewIndex(index);
       setNextReviewDue(result.nextDue);
       if (result.advanced) setDueCount((value) => Math.max(0, value - 1));
     } catch (error) {
@@ -1079,20 +1195,62 @@ export default function App() {
     }
   }, []);
 
+  const goToReviewIndex = useCallback(
+    async (session: ReviewSession, index: number) => {
+      const entry = session.items[index] ?? null;
+      const documentSaved = await flushPendingRef.current();
+      if (!documentSaved) {
+        setReviewError("Could not save the current document before moving on.");
+        return;
+      }
+      const cardSaved = await flushReviewCardEditsRef.current();
+      if (!cardSaved) {
+        setReviewError("Could not save the current card before moving on.");
+        return;
+      }
+      setReviewIndex(index);
+      setReviewError(null);
+      setCardError(null);
+      setCardRevealed(false);
+      setCardGraded(false);
+      setCardGradeResult(null);
+      if (entry?.kind === "card") {
+        const previousResult = reviewedCards.current.get(entry.item.card.id);
+        if (previousResult) {
+          setCardRevealed(true);
+          setCardGraded(true);
+          setCardGradeResult(previousResult);
+        }
+      }
+      if (entry?.kind === "topic") {
+        await openReviewTopicAt(session, index);
+      }
+    },
+    [openReviewTopicAt],
+  );
+
   const startReview = useCallback(async () => {
     if (reviewBusy) return;
     setReviewBusy(true);
     setReviewError(null);
+    openedReviewTopics.current.clear();
+    reviewedCards.current.clear();
     try {
-      const queue = await getReviewQueue();
-      setReviewQueue(queue);
-      setDueCount(queue.dueCount);
-      setNextReviewDue(queue.nextDue);
+      const [topics, cardsQueue] = await Promise.all([
+        getReviewQueue(),
+        getCardQueue(),
+      ]);
+      const session = buildReviewSession(topics, cardsQueue);
+      setReviewSession(session);
+      setDueCount(topics.dueCount);
+      setCardDueCount(cardsQueue.dueCount);
+      setNextReviewDue(topics.nextDue);
+      setNextCardDue(cardsQueue.nextDue);
       setReviewIndex(0);
       setMode("review");
-      if (queue.items[0]) await openReviewItem(queue, 0);
+      if (session.items[0]) await goToReviewIndex(session, 0);
     } catch (error) {
-      setReviewQueue(null);
+      setReviewSession(null);
       setMode("review");
       setReviewError(
         error instanceof Error ? error.message : "Could not open today’s review queue.",
@@ -1100,67 +1258,123 @@ export default function App() {
     } finally {
       setReviewBusy(false);
     }
-  }, [openReviewItem, reviewBusy]);
+  }, [goToReviewIndex, reviewBusy]);
 
   const nextReview = useCallback(() => {
-    if (!reviewQueue || reviewBusy) return;
+    if (!reviewSession || reviewBusy) return;
     const next = reviewIndex + 1;
-    if (next < reviewQueue.items.length) {
-      void openReviewItem(reviewQueue, next);
+    if (next < reviewSession.items.length) {
+      void goToReviewIndex(reviewSession, next);
     } else {
       setReviewIndex(next);
     }
-  }, [openReviewItem, reviewBusy, reviewIndex, reviewQueue]);
+  }, [goToReviewIndex, reviewBusy, reviewIndex, reviewSession]);
 
-  const exitReview = useCallback(() => {
+  const previousReview = useCallback(() => {
+    if (!reviewSession || reviewBusy || cardBusy || reviewIndex <= 0) return;
+    void goToReviewIndex(reviewSession, reviewIndex - 1);
+  }, [cardBusy, goToReviewIndex, reviewBusy, reviewIndex, reviewSession]);
+
+  const leaveReview = useCallback(() => {
     setMode("write");
-    setReviewQueue(null);
+    setReviewSession(null);
     setReviewIndex(0);
     setReviewError(null);
-    void refreshReviewCount();
-  }, [refreshReviewCount]);
-
-  const startCards = useCallback(async () => {
-    if (cardBusy) return;
-    setCardBusy(true);
-    setCardError(null);
-    setCardView("review");
+    openedReviewTopics.current.clear();
+    reviewedCards.current.clear();
     setCardRevealed(false);
     setCardGraded(false);
     setCardGradeResult(null);
-    try {
-      const queue = await getCardQueue();
-      setCardQueue(queue);
-      setCardDueCount(queue.dueCount);
-      setNextCardDue(queue.nextDue);
-      setCardIndex(0);
-      setMode("cards");
-    } catch (error) {
-      setCardQueue(null);
-      setMode("cards");
-      setCardError(
-        error instanceof Error ? error.message : "Could not open the card queue.",
-      );
-    } finally {
-      setCardBusy(false);
+    setCardError(null);
+    setReviewCardError(null);
+    setReviewCardDraft(null);
+    reviewCardDraftRef.current = null;
+    if (reviewCardSaveTimer.current !== null) {
+      window.clearTimeout(reviewCardSaveTimer.current);
+      reviewCardSaveTimer.current = null;
     }
-  }, [cardBusy]);
+    void refreshReviewCount();
+    void refreshCardCount();
+  }, [refreshCardCount, refreshReviewCount]);
+
+  const exitReview = useCallback(() => {
+    void (async () => {
+      const [documentSaved, cardSaved] = await Promise.all([
+        flushPendingRef.current(),
+        flushReviewCardEditsRef.current(),
+      ]);
+      if (!documentSaved) {
+        setReviewError("Could not save the current document before leaving review.");
+        return;
+      }
+      if (!cardSaved) {
+        setReviewError("Could not save the current card before leaving review.");
+        return;
+      }
+      leaveReview();
+    })();
+  }, [leaveReview]);
+
+  const handleRegisterCardEditorFlush = useCallback(
+    (flush: (() => Promise<boolean>) | null) => {
+      flushCardEditorRef.current = flush ?? (async () => true);
+    },
+    [],
+  );
 
   const openCardLibrary = useCallback(
     (focusId: string | null = null) => {
-      setMode("cards");
-      setCardView("library");
-      setCardError(null);
-      setFocusCardId(focusId);
-      void refreshCardCount();
+      void (async () => {
+        if (!(await flushCardEditorRef.current())) return;
+        setMode("cards");
+        setCardView("library");
+        setCardError(null);
+        setFocusCardId(focusId);
+        setNewCardParent(undefined);
+        void refreshCardCount();
+      })();
     },
     [refreshCardCount],
   );
 
+  const openCardEditor = useCallback(
+    (cardId: string) => {
+      void (async () => {
+        if (!(await flushCardEditorRef.current())) return;
+        setMode("cards");
+        setCardView("edit");
+        setCardError(null);
+        setFocusCardId(cardId);
+        setNewCardParent(undefined);
+        void refreshCardCount();
+      })();
+    },
+    [refreshCardCount],
+  );
+
+  const openNewCardUnder = useCallback(
+    (parentId: string | null) => {
+      void (async () => {
+        if (!(await flushCardEditorRef.current())) return;
+        setMode("cards");
+        setCardView("library");
+        setCardError(null);
+        setFocusCardId(null);
+        setNewCardParent(parentId);
+        if (parentId) expandDocumentPath(parentId);
+        void refreshCardCount();
+      })();
+    },
+    [expandDocumentPath, refreshCardCount],
+  );
+
+  const handleNewCardOpened = useCallback(() => {
+    setNewCardParent(undefined);
+  }, []);
+
   const handleCardLibraryChanged = useCallback(() => {
     void refreshCardCount();
-    if (newUnder) expandDocumentPath(newUnder);
-  }, [expandDocumentPath, newUnder, refreshCardCount]);
+  }, [refreshCardCount]);
 
   const revealCard = useCallback(() => {
     if (!cardItem || cardRevealed) return;
@@ -1171,10 +1385,13 @@ export default function App() {
   const gradeCard = useCallback(
     async (grade: CardGrade) => {
       if (!cardItem || cardBusy || !cardRevealed || cardGraded) return;
+      const saved = await flushReviewCardEditsRef.current();
+      if (!saved) return;
       setCardBusy(true);
       setCardError(null);
       try {
         const result = await reviewCard(cardItem.card.id, grade);
+        reviewedCards.current.set(cardItem.card.id, result);
         setCardGradeResult(result);
         setCardGraded(true);
         setCardDueCount((previous) => Math.max(0, previous - 1));
@@ -1191,26 +1408,19 @@ export default function App() {
     [cardBusy, cardGraded, cardItem, cardRevealed],
   );
 
-  const nextCard = useCallback(() => {
-    if (!cardQueue || cardBusy) return;
-    const next = cardIndex + 1;
-    setCardIndex(next);
-    setCardRevealed(false);
-    setCardGraded(false);
-    setCardGradeResult(null);
-    setCardError(null);
-  }, [cardBusy, cardIndex, cardQueue]);
-
   const exitCards = useCallback(() => {
-    setMode("write");
-    setCardQueue(null);
-    setCardView("review");
-    setCardIndex(0);
-    setCardRevealed(false);
-    setCardGraded(false);
-    setCardGradeResult(null);
-    setCardError(null);
-    void refreshCardCount();
+    void (async () => {
+      if (!(await flushCardEditorRef.current())) return;
+      setMode("write");
+      setCardView("library");
+      setFocusCardId(null);
+      setNewCardParent(undefined);
+      setCardRevealed(false);
+      setCardGraded(false);
+      setCardGradeResult(null);
+      setCardError(null);
+      void refreshCardCount();
+    })();
   }, [refreshCardCount]);
 
   const loadProject = useCallback(async () => {
@@ -1371,21 +1581,28 @@ export default function App() {
     }
   }, [projectDeleteTarget, projectDeleting]);
 
-  const selectDocument = useCallback(
+  const selectDocumentNow = useCallback(
     (doc: Doc) => {
       setActiveId(doc.id);
       setExtractNotice(null);
       if (mode === "review") {
+        void flushPendingRef.current();
+        void flushReviewCardEditsRef.current();
         setMode("write");
-        setReviewQueue(null);
+        setReviewSession(null);
         setReviewIndex(0);
         setReviewError(null);
+        setCardRevealed(false);
+        setCardGraded(false);
+        setCardGradeResult(null);
+        setCardError(null);
       }
       if (mode === "cards") {
         setMode("write");
-        setCardQueue(null);
-        setCardIndex(0);
+        setCardView("library");
         setCardRevealed(false);
+        setCardGraded(false);
+        setCardGradeResult(null);
         setCardError(null);
       }
       if (mode === "project") {
@@ -1399,15 +1616,63 @@ export default function App() {
     [mode],
   );
 
+  const selectDocument = useCallback(
+    (doc: Doc) => {
+      if (mode !== "cards") {
+        selectDocumentNow(doc);
+        return;
+      }
+      void (async () => {
+        if (!(await flushCardEditorRef.current())) return;
+        selectDocumentNow(doc);
+      })();
+    },
+    [mode, selectDocumentNow],
+  );
+
   const openExtract = useCallback(
     (id: string) => {
       const target = docs.find((doc) => doc.id === id);
-      if (target) {
-        setExtractNotice(null);
-        selectDocument(target);
+      if (!target) return;
+      setExtractNotice(null);
+
+      if (mode === "review" && reviewSession) {
+        const existing = reviewSession.items.findIndex(
+          (entry) => entry.kind === "topic" && entry.item.document.id === id,
+        );
+        if (existing >= 0) {
+          void goToReviewIndex(reviewSession, existing);
+          return;
+        }
+        void (async () => {
+          try {
+            const queue = await getReviewQueue();
+            const queued = queue.items.find((item) => item.document.id === id);
+            if (!queued) {
+              setReviewError("That extract is not due in this review session.");
+              return;
+            }
+            const insertAt = Math.min(reviewIndex + 1, reviewSession.items.length);
+            const nextSession = {
+              ...reviewSession,
+              items: [
+                ...reviewSession.items.slice(0, insertAt),
+                { kind: "topic" as const, item: queued },
+                ...reviewSession.items.slice(insertAt),
+              ],
+            };
+            setReviewSession(nextSession);
+            await goToReviewIndex(nextSession, insertAt);
+          } catch {
+            setReviewError("Could not open that extract in review.");
+          }
+        })();
+        return;
       }
+
+      selectDocument(target);
     },
-    [docs, selectDocument],
+    [docs, goToReviewIndex, mode, reviewIndex, reviewSession, selectDocument],
   );
 
   const openCardSource = useCallback(
@@ -1447,8 +1712,9 @@ export default function App() {
   const commitPending = useCallback(async (pending: PendingSave) => {
     savingIds.current.add(pending.id);
     try {
+      const { hasTitle: _hasTitle, ...patch } = pending.patch;
       const saved = await updateDocument(pending.id, {
-        ...pending.patch,
+        ...patch,
         baseRevision: pending.baseRevision,
       });
       setServiceOnline(true);
@@ -1463,6 +1729,8 @@ export default function App() {
                 createdAt: saved.createdAt,
                 status: saved.status,
                 fileName: saved.fileName,
+                title: saved.title,
+                hasTitle: saved.hasTitle,
               }
             : doc,
         ),
@@ -1497,8 +1765,122 @@ export default function App() {
     return commitPending(pending);
   }, [commitPending]);
 
+  flushPendingRef.current = flushPending;
+
+  const saveReviewCardDraft = useCallback(async (): Promise<boolean> => {
+    if (reviewCardSavePromise.current) {
+      const previous = await reviewCardSavePromise.current;
+      if (!previous) return false;
+    }
+    const draft = reviewCardDraftRef.current;
+    if (!draft || !draft.dirty) return true;
+
+    const question = draft.question.trim();
+    const answer = draft.answer.trim();
+    if (!question || !answer) {
+      setReviewCardError("Question and answer cannot be empty.");
+      return false;
+    }
+
+    const baseRevision = draft.baseRevision;
+    setReviewCardSaving(true);
+    setReviewCardError(null);
+    const save = (async () => {
+      try {
+        const updated = await updateCard(draft.cardId, {
+          question,
+          answer,
+          baseRevision,
+        });
+        setReviewSession((previous) =>
+          previous
+            ? {
+                ...previous,
+                items: previous.items.map((entry) =>
+                  entry.kind === "card" && entry.item.card.id === updated.id
+                    ? { kind: "card", item: { ...entry.item, card: updated } }
+                    : entry,
+                ),
+              }
+            : previous,
+        );
+        setCards((previous) =>
+          previous.map((card) => (card.id === updated.id ? updated : card)),
+        );
+        setServiceOnline(true);
+        const latest = reviewCardDraftRef.current;
+        if (latest?.cardId === updated.id) {
+          const nextDraft: ReviewCardDraft = {
+            ...latest,
+            baseRevision: updated.revision,
+            dirty:
+              latest.question !== updated.question || latest.answer !== updated.answer,
+          };
+          reviewCardDraftRef.current = nextDraft;
+          setReviewCardDraft(nextDraft);
+        }
+        return true;
+      } catch (error) {
+        setReviewCardError(
+          error instanceof Error ? error.message : "Could not save this card.",
+        );
+        return false;
+      } finally {
+        setReviewCardSaving(false);
+      }
+    })();
+
+    reviewCardSavePromise.current = save;
+    try {
+      return await save;
+    } finally {
+      if (reviewCardSavePromise.current === save) reviewCardSavePromise.current = null;
+    }
+  }, []);
+
+  const flushReviewCardEdits = useCallback(async (): Promise<boolean> => {
+    if (reviewCardSavePromise.current) {
+      const previous = await reviewCardSavePromise.current;
+      if (!previous) return false;
+    }
+    return saveReviewCardDraft();
+  }, [saveReviewCardDraft]);
+
+  flushReviewCardEditsRef.current = flushReviewCardEdits;
+
+  const scheduleReviewCardSave = useCallback(() => {
+    if (reviewCardSaveTimer.current !== null) {
+      window.clearTimeout(reviewCardSaveTimer.current);
+    }
+    reviewCardSaveTimer.current = window.setTimeout(() => {
+      reviewCardSaveTimer.current = null;
+      void flushReviewCardEdits();
+    }, 700);
+  }, [flushReviewCardEdits]);
+
+  const handleReviewCardField = useCallback(
+    (patch: Partial<Pick<ReviewCardDraft, "question" | "answer">>) => {
+      const current = reviewCardDraftRef.current;
+      if (!current) return;
+      const next = { ...current, ...patch, dirty: true };
+      reviewCardDraftRef.current = next;
+      setReviewCardDraft(next);
+      setReviewCardError(null);
+      scheduleReviewCardSave();
+    },
+    [scheduleReviewCardSave],
+  );
+
+  const handleReviewCardBlur = useCallback(() => {
+    if (reviewCardSaveTimer.current !== null) {
+      window.clearTimeout(reviewCardSaveTimer.current);
+      reviewCardSaveTimer.current = null;
+    }
+    void flushReviewCardEdits();
+  }, [flushReviewCardEdits]);
+
   const scheduleSave = useCallback(
-    (doc: Doc, patch: Partial<Pick<Doc, "title" | "content" | "kind">>) => {
+    (doc: Doc, patch: Partial<Pick<Doc, "title" | "content" | "kind" | "hasTitle">>) => {
       const existing = pendingSave.current;
       if (existing && existing.id !== doc.id) void flushPending();
 
@@ -1529,7 +1911,7 @@ export default function App() {
   );
 
   const touchDoc = useCallback(
-    (doc: Doc, patch: Partial<Pick<Doc, "title" | "content" | "kind">>) => {
+    (doc: Doc, patch: Partial<Pick<Doc, "title" | "content" | "kind" | "hasTitle">>) => {
       setDocs((previous) =>
         previous.map((item) =>
           item.id === doc.id
@@ -1544,12 +1926,23 @@ export default function App() {
     [scheduleSave],
   );
 
-  const createDoc = useCallback(async () => {
+  const setDocumentTitle = useCallback(
+    (doc: Doc, selectedText: string) => {
+      const normalized = selectedText.replace(/\s+/g, " ").trim();
+      if (!normalized) return;
+      const title =
+        normalized.length > 120 ? `${normalized.slice(0, 119).trimEnd()}…` : normalized;
+      touchDoc(doc, { title, hasTitle: true });
+    },
+    [touchDoc],
+  );
+
+  const createDoc = useCallback(async (parentId: string | null = null) => {
     try {
       await flushPending();
       const created = await createDocument({
         kind: "Note",
-        parentId: newUnder || null,
+        parentId,
       });
       setServiceOnline(true);
       setLoadError(null);
@@ -1559,7 +1952,7 @@ export default function App() {
       setActiveId(created.id);
       setMode("write");
       setQuery("");
-      if (newUnder) expandDocumentPath(newUnder);
+      if (parentId) expandDocumentPath(parentId);
       setEditorFocusToken((value) => value + 1);
     } catch (error) {
       setServiceOnline(false);
@@ -1567,7 +1960,7 @@ export default function App() {
         error instanceof Error ? error.message : "Could not create the document.",
       );
     }
-  }, [expandDocumentPath, flushPending, newUnder]);
+  }, [expandDocumentPath, flushPending]);
 
   const openDocMenu = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>, doc: Doc) => {
@@ -1590,6 +1983,25 @@ export default function App() {
     [docMenu],
   );
 
+  const toggleSettingsMenu = useCallback(() => {
+    if (settingsMenu) {
+      setSettingsMenu(null);
+      return;
+    }
+    const rect = settingsButtonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = 228;
+    const left = Math.max(
+      8,
+      Math.min(rect.right - width, window.innerWidth - width - 8),
+    );
+    setDocMenu(null);
+    setSettingsMenu({
+      left,
+      bottom: window.innerHeight - rect.top + 7,
+    });
+  }, [settingsMenu]);
+
   const performDelete = useCallback(async () => {
     if (!deleteTarget || deleting) return;
     const target = deleteTarget;
@@ -1601,15 +2013,20 @@ export default function App() {
       setDocs(remaining);
       if (mode === "review") {
         setMode("write");
-        setReviewQueue(null);
+        setReviewSession(null);
         setReviewIndex(0);
         setReviewError(null);
+        setCardRevealed(false);
+        setCardGraded(false);
+        setCardGradeResult(null);
+        setCardError(null);
       }
       if (mode === "cards") {
         setMode("write");
-        setCardQueue(null);
-        setCardIndex(0);
+        setCardView("library");
         setCardRevealed(false);
+        setCardGraded(false);
+        setCardGradeResult(null);
         setCardError(null);
       }
       if (activeIdRef.current === target.id) {
@@ -1775,6 +2192,7 @@ export default function App() {
       if (event.key === "Escape") {
         setExtractError(null);
         setDocMenu(null);
+        setSettingsMenu(null);
         setDeleteTarget(null);
         setDeleteError(null);
         setProjectDeleteTarget(null);
@@ -2294,8 +2712,10 @@ export default function App() {
   );
 
   const extractTopic = useCallback(async (selected: { text: string; heading: string }) => {
-    if (!activeDoc || extracting || cardDrafting) return;
-    const sourceId = activeDoc.id;
+    const inReview = mode === "review";
+    const sourceDoc = inReview ? reviewDoc : activeDoc;
+    if (!sourceDoc || extracting || cardDrafting) return;
+    const sourceId = sourceDoc.id;
     setExtracting(true);
     setExtractError(null);
     setExtractNotice(null);
@@ -2317,13 +2737,13 @@ export default function App() {
       setExternalDoc(null);
       setDocs((previous) => [created, ...previous.filter((doc) => doc.id !== created.id)]);
       setActiveId(sourceId);
-      setMode("write");
+      if (!inReview) setMode("write");
       setQuery("");
       expandDocumentPath(sourceId);
       window.getSelection()?.removeAllRanges();
       setExtractNotice({
         id: created.id,
-        label: documentLabel(created.content, "Extract"),
+        label: documentTitle(created, "Extract"),
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -2343,7 +2763,7 @@ export default function App() {
     } finally {
       setExtracting(false);
     }
-  }, [activeDoc, cardDrafting, expandDocumentPath, extracting, flushPending]);
+  }, [activeDoc, cardDrafting, expandDocumentPath, extracting, flushPending, mode, reviewDoc]);
 
   const makeCardsFromSelection = useCallback(async (selected: { text: string; heading: string }) => {
     if (!activeDoc || extracting || cardDrafting) return;
@@ -2474,13 +2894,17 @@ export default function App() {
         return;
       }
       const selected = readEditorSelection();
-      if (!selected || !activeDoc || extracting) return;
+      if (!selected) return;
+      // Muya's clipboard listener cuts a multi-block selection on any
+      // non-modifier keydown, so this must run before its document listener.
       event.preventDefault();
+      event.stopPropagation();
+      if (!activeDoc || extracting) return;
       void extractTopic(selected);
     };
 
-    window.addEventListener("keydown", onExtractShortcut);
-    return () => window.removeEventListener("keydown", onExtractShortcut);
+    window.addEventListener("keydown", onExtractShortcut, true);
+    return () => window.removeEventListener("keydown", onExtractShortcut, true);
   }, [activeDoc, extractTopic, extracting, readEditorSelection]);
 
   const showDesktopContextMenu = useCallback(
@@ -2491,18 +2915,33 @@ export default function App() {
       if (!(target instanceof Element)) return;
 
       const docRow = target.closest("[data-doc-id]") as HTMLElement | null;
+      const cardRow = target.closest("[data-card-id]") as HTMLElement | null;
       const editor = target.closest(".mu-editor") as HTMLElement | null;
       const isEditor = Boolean(editor);
       const isEditable = Boolean(target.closest("input, textarea, [contenteditable='true']"));
       const article = target.closest(".markdown") as HTMLElement | null;
       const isChat = Boolean(target.closest(".messages"));
-      if (!docRow && !isEditor && !isEditable && !article && !isChat) return;
+      if (!docRow && !cardRow && !isEditor && !isEditable && !article && !isChat) return;
 
       event.preventDefault();
 
-      const doc = docRow
-        ? (docs.find((item) => item.id === docRow.dataset.docId) ?? null)
-        : activeDoc;
+      const card = cardRow
+        ? (cards.find((item) => item.id === cardRow.dataset.cardId) ?? null)
+        : null;
+      const doc = cardRow
+        ? null
+        : docRow
+          ? (docs.find((item) => item.id === docRow.dataset.docId) ?? null)
+          : mode === "review"
+            ? reviewDoc
+            : activeDoc;
+      const validParent = (id: string | undefined) =>
+        id && docs.some((item) => item.id === id) ? id : null;
+      const parentId = card
+        ? (validParent(card.parentId) ?? validParent(card.sourceId))
+        : docRow && doc
+          ? doc.id
+          : null;
       const selection = window.getSelection();
       let text = selection?.toString().replace(/\s+/g, " ").trim() ?? "";
       let heading = "";
@@ -2532,20 +2971,27 @@ export default function App() {
         }
       }
 
-      const kind: DesktopContextKind = docRow
-        ? "library"
-        : isEditor
-          ? "editor"
-          : isEditable
-            ? "editable"
-            : article
-              ? "document"
-              : "chat";
+      const kind: DesktopContextKind = cardRow
+        ? "library-card"
+        : docRow
+          ? "library"
+          : isEditor
+            ? "editor"
+            : isEditable
+              ? "editable"
+              : article
+                ? "document"
+                : "chat";
 
       const payload: DesktopContextPayload = {
         kind,
         docId: doc?.id,
-        label: doc ? documentLabel(doc.content, "Untitled") : "",
+        cardId: card?.id,
+        label: card
+          ? card.question
+          : doc
+            ? documentTitle(doc, "Untitled")
+            : "",
         fileName: doc?.fileName,
         selection: text,
         heading,
@@ -2556,14 +3002,20 @@ export default function App() {
         .then((command) => {
           if (!command) return;
           switch (command) {
-            case "open":
-              if (doc) selectDocument(doc);
+            case "new-document":
+              void createDoc(parentId);
+              break;
+            case "new-card":
+              openNewCardUnder(parentId);
               break;
             case "delete":
               if (doc) setDeleteTarget(doc);
               break;
             case "extract":
               if (doc && text) void extractTopic({ text, heading });
+              break;
+            case "set-title":
+              if (doc && text) setDocumentTitle(doc, text);
               break;
             case "cards":
               if (text) void makeCardsFromSelection({ text, heading });
@@ -2581,7 +3033,18 @@ export default function App() {
           console.error("Desktop context menu failed.", error);
         });
     },
-    [activeDoc, docs, extractTopic, makeCardsFromSelection, selectDocument],
+    [
+      activeDoc,
+      cards,
+      createDoc,
+      docs,
+      extractTopic,
+      makeCardsFromSelection,
+      mode,
+      openNewCardUnder,
+      reviewDoc,
+      setDocumentTitle,
+    ],
   );
 
   const resizePanelBy = useCallback((side: PanelSide, delta: number) => {
@@ -2717,34 +3180,6 @@ export default function App() {
             <kbd>Ctrl N</kbd>
           </button>
 
-          <BranchSelect
-            value={newUnder}
-            options={branchOptions}
-            onChange={chooseNewUnder}
-          />
-
-          <button
-            type="button"
-            className="cards-entry"
-            onClick={() => openCardLibrary()}
-            disabled={cardBusy}
-            title="Browse the card library and review due cards."
-          >
-            <Icon name="file" size={13} />
-            <span>Cards</span>
-            {cardDueCount > 0 && <span className="review-count">{cardDueCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`cards-entry project-entry${mode === "project" ? " is-active" : ""}`}
-            onClick={startProject}
-            title="Edit project memory and reusable assistant skills."
-          >
-            <Icon name="spark" size={13} />
-            <span>Project</span>
-          </button>
-
           <div className="search-box">
             <Icon name="search" size={13} />
             <input
@@ -2826,7 +3261,7 @@ export default function App() {
                             ? "is-active"
                             : ""
                         }`}
-                        onClick={() => openCardLibrary(entry.card.id)}
+                        onClick={() => openCardEditor(entry.card.id)}
                         title={label}
                         data-depth={entry.depth}
                       >
@@ -2840,7 +3275,7 @@ export default function App() {
                 }
 
                 const { doc } = entry;
-                const label = documentLabel(doc.content, "Untitled");
+                const label = documentTitle(doc, "Untitled");
                 const hasChildren = entry.children.length > 0;
                 const isCollapsed = collapsed.has(doc.id);
                 return (
@@ -2901,6 +3336,19 @@ export default function App() {
           <span className={`local-dot ${serviceOnline ? "" : "is-offline"}`} />
           <span>{serviceOnline ? "Local service" : "Service offline"}</span>
           <span className="foot-format">MD</span>
+          <button
+            type="button"
+            ref={settingsButtonRef}
+            className={`foot-settings settings-trigger${settingsMenu ? " is-open" : ""}`}
+            onClick={toggleSettingsMenu}
+            aria-label="Settings"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(settingsMenu)}
+            aria-controls="workspace-settings-menu"
+            title="Settings"
+          >
+            <Icon name="settings" size={13} />
+          </button>
         </div>
       </aside>
 
@@ -2964,27 +3412,20 @@ export default function App() {
                     </button>
                   )}
                   <div className="crumbs">
-                    <span>{cardView === "library" ? "Cards · Library" : "Cards"}</span>
-                    {cardView === "review" && cardQueue && cardQueue.items.length > 0 && (
-                      <span className="review-progress">
-                        {cardComplete
-                          ? "complete"
-                          : `${Math.min(cardIndex + 1, cardQueue.items.length)} of ${cardQueue.items.length}`}
-                      </span>
-                    )}
+                    <span>{cardView === "edit" ? "Cards · Edit" : "Cards · Library"}</span>
                   </div>
                 </div>
                 <div className="stage-top-right">
-                  {cardView === "review" && (
+                  {cardView === "edit" && (
                     <button
                       type="button"
                       className="review-open"
                       onClick={() => openCardLibrary()}
                       disabled={cardBusy}
-                      title="Browse all cards in the card library."
+                      title="Back to the card library."
                     >
                       <Icon name="file" size={13} />
-                      <span>Library</span>
+                      <span>All cards</span>
                     </button>
                   )}
                   <button type="button" className="review-exit" onClick={exitCards}>
@@ -3006,36 +3447,162 @@ export default function App() {
             </header>
 
             <div className="stage-body card-stage">
-              {cardView === "library" ? (
-                <CardLibrary
-                  dueCount={cardDueCount}
-                  onReview={() => void startCards()}
-                  onChanged={handleCardLibraryChanged}
-                  onOpenSource={openCardSource}
-                  sourceAvailable={cardSourceAvailable}
-                  newUnder={newUnder}
-                  branchOptions={branchOptions}
-                  onNewUnderChange={chooseNewUnder}
-                  focusCardId={focusCardId}
-                />
-              ) : cardError && !cardItem ? (
-                <div className="stage-empty card-empty">
-                  <div className="empty-mark">
-                    <Icon name="file" size={22} />
+              <CardLibrary
+                key={
+                  cardView === "edit"
+                    ? `card-edit-${focusCardId ?? ""}`
+                    : "card-library"
+                }
+                directEdit={cardView === "edit"}
+                onExitEdit={() => openCardLibrary()}
+                onRegisterFlush={handleRegisterCardEditorFlush}
+                onChanged={handleCardLibraryChanged}
+                onOpenSource={openCardSource}
+                sourceAvailable={cardSourceAvailable}
+                newCardParentId={newCardParent}
+                onNewCardOpened={handleNewCardOpened}
+                focusCardId={focusCardId}
+              />
+            </div>
+
+            {cardView === "library" ? (
+              <footer className="stage-foot review-foot">
+                <span className="stage-foot-left">
+                  Card library · FSRS-7 · 90% retention
+                </span>
+                <span className="stage-foot-hint">Cards use FSRS-7; topics use fixed intervals</span>
+              </footer>
+            ) : (
+              <footer className="stage-foot review-foot">
+                <span className="stage-foot-left">Card · FSRS-7 · 90% retention</span>
+                <span className="stage-foot-hint">
+                  Editing text does not change the review schedule
+                </span>
+              </footer>
+            )}
+          </>
+        ) : mode === "review" ? (
+          <>
+            <header className="stage-head">
+              <div className="stage-top">
+                <div className="stage-top-left">
+                  {!panels.left && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setPanels((previous) => ({ ...previous, left: true }))}
+                      aria-label="Open library sidebar"
+                      title="Open library (Ctrl+B)"
+                    >
+                      <Icon name="panelLeft" size={15} />
+                    </button>
+                  )}
+                  <div className="crumbs">
+                    <span>Review</span>
+                    {reviewSession && reviewSession.items.length > 0 && (
+                      <span className="review-progress">
+                        {reviewComplete
+                          ? "complete"
+                          : `${Math.min(reviewIndex + 1, reviewSession.items.length)} of ${reviewSession.items.length}${reviewEntry ? ` · ${reviewEntry.kind}` : ""}`}
+                      </span>
+                    )}
                   </div>
-                  <h1>Cards unavailable</h1>
-                  <p>{cardError}</p>
+                  {reviewSourceExtracts.length > 0 && (
+                    <ExtractCountBadge
+                      count={reviewSourceExtracts.length}
+                      stale={reviewExtractStaleCount}
+                    />
+                  )}
+                </div>
+                <div className="stage-top-right">
+                  <button type="button" className="review-exit" onClick={exitReview}>
+                    Exit review
+                  </button>
+                  {!panels.right && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setPanels((previous) => ({ ...previous, right: true }))}
+                      aria-label="Open assistant sidebar"
+                      title="Open assistant (Ctrl+Alt+B)"
+                    >
+                      <Icon name="spark" size={15} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            <div className="stage-body" ref={reviewBodyRef}>
+              {reviewError && !reviewDoc && !cardItem ? (
+                <div className="stage-empty review-empty">
+                  <div className="empty-mark">
+                    <Icon name="clock" size={22} />
+                  </div>
+                  <h1>Review unavailable</h1>
+                  <p>{reviewError}</p>
                   <button
                     type="button"
                     className="new-doc empty-action"
-                    onClick={() => void startCards()}
-                    disabled={cardBusy}
+                    onClick={() => void startReview()}
+                    disabled={reviewBusy}
                   >
                     <span>Try again</span>
                   </button>
-                  <button type="button" className="review-empty-back" onClick={exitCards}>
+                  <button type="button" className="review-empty-back" onClick={exitReview}>
                     Back to library
                   </button>
+                </div>
+              ) : reviewDoc ? (
+                <div
+                  className={`editor-wrap review-wrap${
+                    reviewSourceExtracts.length > 0 ? " editor-wrap-rich has-extracts" : ""
+                  }`}
+                >
+                  <div className="editor-column">
+                    <RichEditorBoundary
+                      key={reviewDoc.id}
+                      fallback={
+                        <div className="editor-failure">
+                          <p className="editor-failure-note">
+                            Rich editor unavailable. Editing as Markdown instead.
+                          </p>
+                          <textarea
+                            className="editor editor--fallback"
+                            value={reviewDoc.content}
+                            onChange={(event) =>
+                              touchDoc(reviewDoc, { content: event.target.value })
+                            }
+                            aria-label="Document content"
+                            spellCheck
+                          />
+                        </div>
+                      }
+                    >
+                      <Suspense
+                        fallback={<div className="editor-loading">Opening rich editor…</div>}
+                      >
+                        <MuyaEditor
+                          key={`review-${reviewDoc.id}`}
+                          documentId={reviewDoc.id}
+                          markdown={reviewDoc.content}
+                          onChange={(content) => {
+                            if (content !== reviewDoc.content) {
+                              touchDoc(reviewDoc, { content });
+                            }
+                          }}
+                        />
+                      </Suspense>
+                    </RichEditorBoundary>
+                  </div>
+                  {reviewSourceExtracts.length > 0 && (
+                    <SourceExtractions
+                      key={`review-${reviewDoc.id}`}
+                      extracts={reviewSourceExtracts}
+                      onOpen={openExtract}
+                      onStaleCountChange={setReviewExtractStaleCount}
+                    />
+                  )}
                 </div>
               ) : cardItem ? (
                 <div className="card-review-wrap">
@@ -3065,13 +3632,37 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                    <h1 className="card-review-question">{cardItem.card.question}</h1>
+                    <div className="card-review-question">
+                      <ReviewCardField
+                        value={reviewCardDraft?.question ?? cardItem.card.question}
+                        onChange={(question) => handleReviewCardField({ question })}
+                        onBlur={handleReviewCardBlur}
+                        readOnly={!cardRevealed || !reviewCardDraft}
+                        label="Question"
+                        maxLength={CARD_LIMITS.question}
+                      />
+                    </div>
                     {cardRevealed ? (
                       <div className="card-review-answer">
                         <span className="eyebrow">Answer</span>
-                        <p>{cardItem.card.answer}</p>
-                        {cardItem.card.sourceQuote && (
-                          <blockquote>{cardItem.card.sourceQuote}</blockquote>
+                        <ReviewCardField
+                          value={reviewCardDraft?.answer ?? cardItem.card.answer}
+                          onChange={(answer) => handleReviewCardField({ answer })}
+                          onBlur={handleReviewCardBlur}
+                          readOnly={!reviewCardDraft}
+                          label="Answer"
+                          maxLength={CARD_LIMITS.answer}
+                        />
+                        {(reviewCardSaving || reviewCardError || reviewCardDraft?.dirty) && (
+                          <p
+                            className={`card-review-edit-state${
+                              reviewCardError ? " is-error" : ""
+                            }`}
+                            role="status"
+                          >
+                            {reviewCardError ??
+                              (reviewCardSaving ? "Saving…" : "Unsaved changes")}
+                          </p>
                         )}
                         {cardGraded && cardGradeResult ? (
                           <div className="card-grade-done" role="status">
@@ -3113,185 +3704,18 @@ export default function App() {
                   </article>
                 </div>
               ) : (
-                <div className="stage-empty card-empty">
-                  <div className="empty-mark">
-                    <Icon name="file" size={22} />
-                  </div>
-                  <h1>
-                    {cardQueue
-                      ? cardQueue.total === 0
-                        ? "No cards yet"
-                        : "All clear for now"
-                      : "Opening cards…"}
-                  </h1>
-                  <p>
-                    {cardQueue
-                      ? cardQueue.total === 0
-                        ? "Create a card in the card library, or right-click a selected passage in Write and choose Make cards."
-                        : nextCardDue
-                          ? `Next card is due ${formatCardDue(nextCardDue)}.`
-                          : "Cards will appear here when they are due."
-                      : "Loading due cards…"}
-                  </p>
-                  {cardQueue && (
-                    <>
-                      <button
-                        type="button"
-                        className="new-doc empty-action"
-                        onClick={() => openCardLibrary()}
-                      >
-                        <span>Manage cards</span>
-                      </button>
-                      <button type="button" className="review-empty-back" onClick={exitCards}>
-                        Back to library
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {cardView === "library" ? (
-              <footer className="stage-foot review-foot">
-                <span className="stage-foot-left">
-                  Card library · FSRS-7 · 90% retention
-                </span>
-                <span className="stage-foot-hint">Cards are separate from topics</span>
-              </footer>
-            ) : (
-              <footer className="stage-foot review-foot">
-                <span className="stage-foot-left">
-                  {cardError ? (
-                    <span className="review-error">{cardError}</span>
-                  ) : cardComplete ? (
-                    <span>All clear for now</span>
-                  ) : cardItem ? (
-                    <span>
-                      {cardGraded
-                        ? "Graded · schedule updated"
-                        : cardRevealed
-                          ? "Choose Again, Hard, Good, or Easy"
-                          : "Answer hidden · grade after revealing"}
-                    </span>
-                  ) : nextCardDue ? (
-                    <span>Next card {formatCardDue(nextCardDue)}</span>
-                  ) : (
-                    <span>No cards scheduled.</span>
-                  )}
-                </span>
-                {(!cardItem || cardGraded) && (
-                  <button
-                    type="button"
-                    className="review-next"
-                    onClick={() => {
-                      if (cardItem) {
-                        nextCard();
-                      } else {
-                        exitCards();
-                      }
-                    }}
-                    disabled={cardBusy}
-                  >
-                    {cardBusy
-                      ? "Saving…"
-                      : cardItem
-                        ? cardQueue && cardIndex + 1 < cardQueue.items.length
-                          ? "Next card"
-                          : "Done"
-                        : "Back to library"}
-                  </button>
-                )}
-              </footer>
-            )}
-          </>
-        ) : mode === "review" ? (
-          <>
-            <header className="stage-head">
-              <div className="stage-top">
-                <div className="stage-top-left">
-                  {!panels.left && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => setPanels((previous) => ({ ...previous, left: true }))}
-                      aria-label="Open library sidebar"
-                      title="Open library (Ctrl+B)"
-                    >
-                      <Icon name="panelLeft" size={15} />
-                    </button>
-                  )}
-                  <div className="crumbs">
-                    <span>Review</span>
-                    {reviewQueue && reviewQueue.items.length > 0 && (
-                      <span className="review-progress">
-                        {reviewComplete
-                          ? "complete"
-                          : `${Math.min(reviewIndex + 1, reviewQueue.items.length)} of ${reviewQueue.items.length}`}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="stage-top-right">
-                  <button type="button" className="review-exit" onClick={exitReview}>
-                    Exit review
-                  </button>
-                  {!panels.right && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => setPanels((previous) => ({ ...previous, right: true }))}
-                      aria-label="Open assistant sidebar"
-                      title="Open assistant (Ctrl+Alt+B)"
-                    >
-                      <Icon name="spark" size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </header>
-
-            <div className="stage-body" ref={reviewBodyRef}>
-              {reviewError && !reviewDoc ? (
                 <div className="stage-empty review-empty">
                   <div className="empty-mark">
                     <Icon name="clock" size={22} />
                   </div>
-                  <h1>Review unavailable</h1>
-                  <p>{reviewError}</p>
-                  <button
-                    type="button"
-                    className="new-doc empty-action"
-                    onClick={() => void startReview()}
-                    disabled={reviewBusy}
-                  >
-                    <span>Try again</span>
-                  </button>
-                  <button type="button" className="review-empty-back" onClick={exitReview}>
-                    Back to library
-                  </button>
-                </div>
-              ) : reviewDoc ? (
-                <div className="editor-wrap review-wrap">
-                  <article
-                    ref={readingRef}
-                    className="markdown"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(reviewDoc.content) }}
-                  />
-                </div>
-              ) : (
-                <div className="stage-empty review-empty">
-                  <div className="empty-mark">
-                    <Icon name="clock" size={22} />
-                  </div>
-                  <h1>{reviewQueue ? "All clear for today" : "Opening review…"}</h1>
+                  <h1>{reviewSession ? "All clear for today" : "Opening review…"}</h1>
                   <p>
-                    {reviewQueue
-                      ? nextReviewDue
-                        ? `Next topic is due ${formatReviewDate(nextReviewDue)}.`
-                        : "New topics will appear here when they are due."
-                      : "Loading due topics…"}
+                    {reviewSession
+                      ? reviewNextSummary ||
+                        "New topics and cards will appear here when they are due."
+                      : "Loading due topics and cards…"}
                   </p>
-                  {reviewQueue && (
+                  {reviewSession && (
                     <button type="button" className="new-doc empty-action" onClick={exitReview}>
                       <span>Back to library</span>
                     </button>
@@ -3304,34 +3728,87 @@ export default function App() {
               <span className="stage-foot-left">
                 {reviewError ? (
                   <span className="review-error">{reviewError}</span>
+                ) : reviewCardError ? (
+                  <span className="review-error">{reviewCardError}</span>
+                ) : cardError ? (
+                  <span className="review-error">{cardError}</span>
                 ) : reviewDoc && reviewItem ? (
-                  <span>
-                    Opened automatically · next review {formatReviewDate(reviewItem.due)}
+                  <span className="review-topic-meta">
+                    <span
+                      className={`save-state ${saveState}`}
+                      title={saveError ?? undefined}
+                    >
+                      {saveState === "saving"
+                        ? "Saving…"
+                        : saveState === "error"
+                          ? "Save failed"
+                          : saveState === "conflict"
+                            ? "Changed on disk"
+                            : "Saved"}
+                    </span>
+                    <span>
+                      Topic · Opened automatically · next review{" "}
+                      {formatReviewDate(reviewItem.due)}
+                    </span>
                   </span>
-                ) : nextReviewDue ? (
-                  <span>Next review {formatReviewDate(nextReviewDue)}</span>
+                ) : cardItem ? (
+                  <span>
+                    {cardGraded
+                      ? "Card graded · schedule updated"
+                      : cardRevealed
+                        ? reviewCardSaving
+                          ? "Saving card…"
+                          : reviewCardDraft?.dirty
+                            ? "Unsaved card changes"
+                            : "Editable · choose Again, Hard, Good, or Easy"
+                        : "Card · answer hidden · grade after revealing"}
+                  </span>
+                ) : reviewNextSummary ? (
+                  <span>{reviewNextSummary}</span>
                 ) : (
-                  <span>No topics scheduled.</span>
+                  <span>No topics or cards scheduled.</span>
                 )}
               </span>
-              <button
-                type="button"
-                className="review-next"
-                onClick={() => {
-                  if (reviewDoc && reviewQueue && reviewIndex + 1 < reviewQueue.items.length) {
-                    nextReview();
-                  } else {
-                    exitReview();
-                  }
-                }}
-                disabled={reviewBusy}
-              >
-                {reviewBusy
-                  ? "Opening…"
-                  : reviewDoc && reviewQueue && reviewIndex + 1 < reviewQueue.items.length
-                    ? "Next topic"
-                    : "Done"}
-              </button>
+              <span className="review-actions">
+                {reviewIndex > 0 && (
+                  <button
+                    type="button"
+                    className="review-prev"
+                    onClick={previousReview}
+                    disabled={reviewBusy || cardBusy}
+                  >
+                    Back
+                  </button>
+                )}
+                {(!cardItem || cardGraded) && (
+                  <button
+                    type="button"
+                    className="review-next"
+                    onClick={() => {
+                      if (
+                        reviewSession &&
+                        reviewIndex + 1 < reviewSession.items.length
+                      ) {
+                        nextReview();
+                      } else {
+                        exitReview();
+                      }
+                    }}
+                    disabled={reviewBusy || cardBusy}
+                  >
+                    {reviewBusy
+                      ? "Opening…"
+                      : cardBusy
+                        ? "Saving…"
+                        : reviewSession &&
+                            reviewIndex + 1 < reviewSession.items.length
+                          ? reviewSession.items[reviewIndex + 1]?.kind === "card"
+                            ? "Next card"
+                            : "Next topic"
+                          : "Done"}
+                  </button>
+                )}
+              </span>
             </footer>
           </>
         ) : mode === "project" ? (
@@ -3670,19 +4147,10 @@ export default function App() {
                     <span>Library</span>
                   </div>
                   {mode === "write" && sourceExtracts.length > 0 && (
-                    <span
-                      className="extract-count"
-                      title="Passages already extracted from this document"
-                    >
-                      <Icon name="extract" size={11} />
-                      <span>{sourceExtracts.length}</span>
-                      <span>{sourceExtracts.length === 1 ? "extract" : "extracts"}</span>
-                      {extractStaleCount > 0 && (
-                        <span className="extract-count-stale">
-                          {extractStaleCount} stale
-                        </span>
-                      )}
-                    </span>
+                    <ExtractCountBadge
+                      count={sourceExtracts.length}
+                      stale={extractStaleCount}
+                    />
                   )}
                 </div>
 
@@ -3692,31 +4160,13 @@ export default function App() {
                     className="review-open"
                     onClick={() => void startReview()}
                     disabled={reviewBusy}
-                    title="Review due topics. Opening a topic advances its fixed schedule."
+                    title="Review due topics and cards. Topics advance their fixed schedule; cards use FSRS grades."
                   >
                     <Icon name="clock" size={13} />
                     <span>Review</span>
-                    {dueCount > 0 && <span className="review-count">{dueCount}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className="review-open"
-                    onClick={() => openCardLibrary()}
-                    disabled={cardBusy}
-                    title="Browse the card library and review due cards."
-                  >
-                    <Icon name="file" size={13} />
-                    <span>Cards</span>
-                    {cardDueCount > 0 && <span className="review-count">{cardDueCount}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className="review-open"
-                    onClick={startProject}
-                    title="Edit project memory and reusable assistant skills."
-                  >
-                    <Icon name="spark" size={13} />
-                    <span>Project</span>
+                    {reviewDueTotal > 0 && (
+                      <span className="review-count">{reviewDueTotal}</span>
+                    )}
                   </button>
                   {!panels.right && (
                     <button
@@ -3739,26 +4189,6 @@ export default function App() {
                   sourceExtracts.length > 0 ? " has-extracts" : ""
                 }`}
               >
-                {sourceExtracts.length > 0 && (
-                  <div
-                    className="extract-strip"
-                    role="group"
-                    aria-label="Extracts from this document"
-                  >
-                    {sourceExtracts.map((extract) => (
-                      <button
-                        key={extract.id}
-                        type="button"
-                        className="extract-strip-item"
-                        onClick={() => openExtract(extract.id)}
-                        title={extract.label}
-                      >
-                        <Icon name="extract" size={10} />
-                        <span>{extract.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
                 <div className="editor-column">
                   <RichEditorBoundary
                     fallback={
@@ -3888,6 +4318,33 @@ export default function App() {
         onKeyDown={(event) => handleResizeKeyDown("right", event)}
       />
 
+      {settingsMenu && (
+        <div
+          id="workspace-settings-menu"
+          className="settings-menu"
+          role="menu"
+          style={{ left: settingsMenu.left, bottom: settingsMenu.bottom }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="settings-menu-label">Settings</div>
+          <button
+            type="button"
+            className="settings-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setSettingsMenu(null);
+              startProject();
+            }}
+          >
+            <Icon name="spark" size={14} />
+            <span className="settings-menu-copy">
+              <span className="settings-menu-title">Project context</span>
+              <span className="settings-menu-sub">Memory &amp; skills</span>
+            </span>
+          </button>
+        </div>
+      )}
+
       {docMenu && menuDoc && (
         <div
           className="doc-menu"
@@ -3895,7 +4352,7 @@ export default function App() {
           style={{ left: docMenu.left, top: docMenu.top }}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          <div className="doc-menu-label">{documentLabel(menuDoc.content, "Untitled")}</div>
+          <div className="doc-menu-label">{documentTitle(menuDoc, "Untitled")}</div>
           <button
             type="button"
             className="doc-menu-delete"
@@ -3936,7 +4393,7 @@ export default function App() {
               <div>
                 <h2 id="delete-dialog-title">Delete document?</h2>
                 <p className="delete-dialog-name">
-                  {documentLabel(deleteTarget.content, "Untitled")}
+                  {documentTitle(deleteTarget, "Untitled")}
                 </p>
               </div>
             </div>
@@ -4170,7 +4627,7 @@ export default function App() {
           <div className="context-copy">
             <span className="context-label">Reading</span>
             <span className="context-title">
-              {activeDoc ? documentLabel(activeDoc.content, "Untitled") : "Entire library"}
+              {activeDoc ? documentTitle(activeDoc, "Untitled") : "Entire library"}
             </span>
           </div>
           <button type="button" className="context-action" onClick={openModelSettings}>
