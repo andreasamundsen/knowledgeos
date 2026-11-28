@@ -30,6 +30,7 @@ export interface CreateInput {
   title?: string;
   kind?: DocKind;
   content?: string;
+  parentId?: string | null;
 }
 
 export interface UpdateInput {
@@ -278,6 +279,10 @@ export class BundleStore {
       typeof frontmatter.id === "string" && frontmatter.id
         ? frontmatter.id
         : `doc_${hash(fileName).slice(0, 12)}`;
+    const parentId =
+      typeof frontmatter.parentId === "string" && frontmatter.parentId.trim()
+        ? frontmatter.parentId.trim()
+        : undefined;
 
     return {
       id,
@@ -290,6 +295,7 @@ export class BundleStore {
       status: typeof frontmatter.status === "string" ? frontmatter.status : "draft",
       fileName,
       source: parseSource(frontmatter.source),
+      ...(parentId ? { parentId } : {}),
       frontmatter,
     };
   }
@@ -321,12 +327,17 @@ export class BundleStore {
       const content = input.content ?? "";
       const title = requestedTitle || documentLabel(content, "Untitled note");
       const kind = input.kind && KINDS.includes(input.kind) ? input.kind : "Note";
+      const parentId =
+        typeof input.parentId === "string" && input.parentId.trim()
+          ? input.parentId.trim()
+          : "";
       const now = new Date().toISOString();
       const fileName = await this.uniqueFileName(title);
       const frontmatter: Record<string, unknown> = {
         id: `doc_${crypto.randomUUID()}`,
         type: kind,
         ...(requestedTitle ? { title: requestedTitle } : {}),
+        ...(parentId ? { parentId } : {}),
         created: now,
         updated: now,
         status: "draft",
@@ -391,6 +402,7 @@ export class BundleStore {
         created: now,
         updated: now,
         status: "draft",
+        parentId: source.id,
         source: sourceMeta,
       };
       const content = markdownForSelection(source.content, normalizedQuote);

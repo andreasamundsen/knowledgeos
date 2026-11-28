@@ -472,7 +472,7 @@ export async function executeAgentTool(
           label: labelFor(doc),
           kind: doc.kind,
           depth,
-          parentId: doc.source?.id ?? null,
+          parentId: doc.parentId ?? doc.source?.id ?? null,
           active: doc.id === context.activeDocId,
         }));
         return {

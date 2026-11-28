@@ -18,6 +18,7 @@ export interface CreateDocumentInput {
   title?: string;
   kind?: DocKind;
   content?: string;
+  parentId?: string | null;
 }
 
 export interface UpdateDocumentInput {
@@ -144,6 +145,7 @@ export async function getCardQueue(): Promise<CardQueue> {
 export interface CreateCardInput {
   question: string;
   answer: string;
+  parentId?: string | null;
 }
 
 export interface CreateCardResult {

@@ -41,6 +41,7 @@ function hashCard(card: Omit<Card, "revision">): string {
       sourceLabel: card.sourceLabel ?? "",
       sourceRevision: card.sourceRevision ?? "",
       sourceQuote: card.sourceQuote ?? "",
+      parentId: card.parentId ?? "",
       createdAt: card.createdAt,
     }),
   );
@@ -74,6 +75,10 @@ function parseCard(value: unknown): Card | null {
   if (hasAnySource && !(sourceId && sourceLabel && sourceRevision && sourceQuote)) {
     return null;
   }
+  const parentId =
+    typeof item.parentId === "string" && item.parentId.trim()
+      ? item.parentId.trim()
+      : undefined;
 
   return {
     id: item.id as string,
@@ -82,6 +87,7 @@ function parseCard(value: unknown): Card | null {
     ...(hasAnySource
       ? { sourceId, sourceLabel, sourceRevision, sourceQuote }
       : {}),
+    ...(parentId ? { parentId } : {}),
     createdAt: item.createdAt as string,
     revision: item.revision as string,
   };
@@ -113,7 +119,11 @@ export class CardStore {
     return cards.find((card) => card.id === id) ?? null;
   }
 
-  async createMany(source: CardSource | null, inputs: CardInput[]): Promise<Card[]> {
+  async createMany(
+    source: CardSource | null,
+    inputs: CardInput[],
+    parentId?: string | null,
+  ): Promise<Card[]> {
     if (!Array.isArray(inputs) || inputs.length === 0) {
       throw new ValidationError("At least one card is required.");
     }
@@ -128,6 +138,12 @@ export class CardStore {
       (typeof source?.label === "string" ? source.label.trim() : "").slice(0, 300) ||
       "Untitled";
     const sourceQuote = source ? cleanText(source.quote, "source quote", 20_000) : undefined;
+    const navigationParent =
+      parentId === undefined ? (source?.id ?? null) : parentId;
+    const cleanedParent =
+      typeof navigationParent === "string" && navigationParent.trim()
+        ? navigationParent.trim()
+        : undefined;
     const createdAt = new Date().toISOString();
 
     return this.enqueue(async () => {
@@ -146,6 +162,7 @@ export class CardStore {
                 sourceQuote,
               }
             : {}),
+          ...(cleanedParent ? { parentId: cleanedParent } : {}),
           createdAt,
         };
         return {
@@ -186,6 +203,7 @@ export class CardStore {
               sourceQuote: found.sourceQuote,
             }
           : {}),
+        ...(found.parentId ? { parentId: found.parentId } : {}),
         createdAt: found.createdAt,
       };
       const updated: Card = {

@@ -22,9 +22,10 @@ mcp/server.ts ── HTTP GET + bearer token ──► Express API (sole writer)
 The MCP adapter is intentionally an HTTP client, not a second `BundleStore`.
 `BundleStore` serializes writes inside one process; a separate writer would
 race it. The API remains the only process that reads or mutates the bundle.
-Cards are in a sidecar file, not the Markdown tree, and are written through the
-same API process. Project memory and skills are also separate stores under
-`project/`; they are never indexed as documents.
+Cards are in a sidecar file, not Markdown documents; they can appear as leaves in
+the UI library tree with a navigation parent separate from their source link, and
+are written through the same API process. Project memory and skills are also
+separate stores under `project/`; they are never indexed as documents.
 
 ## Authentication
 

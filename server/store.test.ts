@@ -68,6 +68,30 @@ describe("BundleStore", () => {
     expect(fetched?.revision).toBe(created.revision);
   });
 
+  it("persists navigation parents without replacing source provenance", async () => {
+    const store = await makeStore();
+    const parent = await store.create({ content: "A branch." });
+    const child = await store.create({
+      content: "A filed note.",
+      parentId: parent.id,
+    });
+
+    expect(child.parentId).toBe(parent.id);
+    const raw = await fs.readFile(
+      path.join(store.documentsDir, child.fileName),
+      "utf8",
+    );
+    expect(raw).toContain(`parentId: ${parent.id}`);
+
+    const extract = await store.extract(parent.id, { quote: "A branch." });
+    expect(extract.parentId).toBe(parent.id);
+    expect(extract.source?.id).toBe(parent.id);
+
+    const updated = await store.update(child.id, { content: "Still filed." });
+    expect(updated.parentId).toBe(parent.id);
+    expect(updated.source).toBeUndefined();
+  });
+
   it("creates a document without persisting a title and derives its label from text", async () => {
     const store = await makeStore();
     const created = await store.create({

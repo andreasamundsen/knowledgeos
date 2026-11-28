@@ -35,6 +35,8 @@ export interface Card {
   sourceLabel?: string;
   sourceRevision?: string;
   sourceQuote?: string;
+  /** App-owned navigation parent. Source provenance remains above. */
+  parentId?: string;
   createdAt: string;
   revision: string;
 }

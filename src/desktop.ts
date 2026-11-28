@@ -14,7 +14,7 @@ export type DesktopContextPayload = {
   heading?: string;
 };
 
-export type DesktopCommand = "open" | "delete" | "extract" | "search";
+export type DesktopCommand = "open" | "delete" | "extract" | "search" | "cards";
 
 export type DesktopBridge = {
   readonly isElectron: true;

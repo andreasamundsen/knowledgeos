@@ -32,6 +32,7 @@ describe("CardStore", () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].sourceId).toBe("doc_source");
     expect(cards[0].sourceQuote).toBe(source.quote);
+    expect(cards[0].parentId).toBe(source.id);
     expect(await store.list()).toEqual(cards);
     expect(await fs.readdir(root)).toContain("cards.jsonl");
   });
@@ -65,7 +66,26 @@ describe("CardStore", () => {
     expect(card.sourceId).toBeUndefined();
     expect(card.sourceLabel).toBeUndefined();
     expect(card.sourceQuote).toBeUndefined();
+    expect(card.parentId).toBeUndefined();
     expect(await store.get(card.id)).toEqual(card);
+  });
+
+  it("files cards under an explicit navigation parent and keeps source provenance", async () => {
+    const [sourceCard] = await store.createMany(
+      source,
+      [{ question: "Where was this card filed?", answer: "Under the source." }],
+      "doc_branch",
+    );
+    expect(sourceCard.sourceId).toBe("doc_source");
+    expect(sourceCard.parentId).toBe("doc_branch");
+
+    const [manualCard] = await store.createMany(
+      null,
+      [{ question: "A manual card?", answer: "Filed by hand." }],
+      "doc_branch",
+    );
+    expect(manualCard.parentId).toBe("doc_branch");
+    expect(manualCard.sourceId).toBeUndefined();
   });
 
   it("updates a card with a revision check and preserves its source", async () => {
@@ -80,6 +100,7 @@ describe("CardStore", () => {
     });
     expect(updated.question).toBe("What is the aim?");
     expect(updated.sourceId).toBe(card.sourceId);
+    expect(updated.parentId).toBe(card.parentId);
     expect(updated.revision).not.toBe(card.revision);
     expect((await store.get(card.id))?.question).toBe("What is the aim?");
 

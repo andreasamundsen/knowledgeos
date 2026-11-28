@@ -41,7 +41,7 @@ export function summarizeDocumentTree(docs: Doc[]): DocumentTreeSummary[] {
     title: doc.title,
     kind: doc.kind,
     depth,
-    parentId: doc.source?.id ?? null,
+    parentId: doc.parentId ?? doc.source?.id ?? null,
   }));
 }
 

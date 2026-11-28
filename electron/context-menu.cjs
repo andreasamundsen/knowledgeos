@@ -75,6 +75,7 @@ function buildContextMenu(payload, platform = process.platform) {
   if (payload.kind === "editor") {
     if (hasSelection) {
       items.push(command("Extract selected text as topic", "extract"));
+      items.push(command("Make cards from selected text", "cards"));
       items.push(command("Search library for selection", "search"));
       items.push(separator);
     }

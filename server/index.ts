@@ -352,7 +352,16 @@ app.get("/api/documents/:id", async (request: Request, response: Response, next:
 
 app.post("/api/documents", async (request: Request, response: Response, next: NextFunction) => {
   try {
-    const document = await store.create((request.body ?? {}) as CreateInput);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const parentId = typeof body.parentId === "string" ? body.parentId.trim() : "";
+    if (parentId) {
+      const parent = await store.get(parentId);
+      if (!parent) throw new ValidationError("The parent branch does not exist.");
+    }
+    const document = await store.create({
+      ...(body as CreateInput),
+      parentId: parentId || null,
+    });
     response.status(201).json({ document: publicDoc(document) });
     broadcast();
   } catch (error) {
@@ -488,9 +497,18 @@ app.post("/api/cards", async (request: Request, response: Response, next: NextFu
   const body = (request.body ?? {}) as Record<string, unknown>;
   const question = typeof body.question === "string" ? body.question : "";
   const answer = typeof body.answer === "string" ? body.answer : "";
+  const parentId = typeof body.parentId === "string" ? body.parentId.trim() : "";
 
   try {
-    const cards = await cardStore.createMany(null, [{ question, answer }]);
+    if (parentId) {
+      const parent = await store.get(parentId);
+      if (!parent) throw new ValidationError("The parent branch does not exist.");
+    }
+    const cards = await cardStore.createMany(
+      null,
+      [{ question, answer }],
+      parentId || null,
+    );
     let batch;
     try {
       batch = await cardEditHistory.create({

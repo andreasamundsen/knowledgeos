@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createCard,
   deleteCard,
@@ -6,7 +6,9 @@ import {
   undoCardBatch,
   updateCard,
 } from "./api";
+import { BranchSelect } from "./BranchSelect";
 import { CARD_LIMITS, type Card } from "./cards";
+import type { LibraryBranchOption } from "./library";
 
 interface CardLibraryProps {
   dueCount: number;
@@ -14,6 +16,10 @@ interface CardLibraryProps {
   onChanged: () => void;
   onOpenSource?: (sourceId: string) => void;
   sourceAvailable?: (sourceId: string) => boolean;
+  newUnder: string;
+  branchOptions: LibraryBranchOption[];
+  onNewUnderChange: (value: string) => void;
+  focusCardId?: string | null;
 }
 
 interface CardDraft {
@@ -44,6 +50,10 @@ export function CardLibrary({
   onChanged,
   onOpenSource,
   sourceAvailable,
+  newUnder,
+  branchOptions,
+  onNewUnderChange,
+  focusCardId,
 }: CardLibraryProps) {
   const [cards, setCards] = useState<Card[]>([]);
   const [query, setQuery] = useState("");
@@ -57,6 +67,7 @@ export function CardLibrary({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -89,6 +100,16 @@ export function CardLibrary({
       return haystack.includes(needle);
     });
   }, [cards, query]);
+
+  useEffect(() => {
+    if (focusCardId) setQuery("");
+  }, [focusCardId]);
+
+  useEffect(() => {
+    if (!focusCardId || loading) return;
+    const row = document.getElementById(`card-row-${focusCardId}`);
+    row?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focusCardId, loading, visibleCards]);
 
   const openNew = useCallback(() => {
     setDraft({
@@ -148,6 +169,7 @@ export function CardLibrary({
         const created = await createCard({
           question: draft.question,
           answer: draft.answer,
+          parentId: newUnder || null,
         });
         const card = created.cards[0];
         if (card) {
@@ -162,7 +184,7 @@ export function CardLibrary({
     } finally {
       setSaving(false);
     }
-  }, [draft, onChanged, saving]);
+  }, [draft, newUnder, onChanged, saving]);
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget || deleting) return;
@@ -232,11 +254,18 @@ export function CardLibrary({
             type="search"
           />
         </label>
-        <span className="card-library-count">
-          {query.trim()
-            ? `${visibleCards.length} of ${cards.length}`
-            : "All cards"}
-        </span>
+        <div className="card-library-tools-side">
+          <BranchSelect
+            value={newUnder}
+            options={branchOptions}
+            onChange={onNewUnderChange}
+          />
+          <span className="card-library-count">
+            {query.trim()
+              ? `${visibleCards.length} of ${cards.length}`
+              : "All cards"}
+          </span>
+        </div>
       </div>
 
       {notice && (
@@ -276,9 +305,13 @@ export function CardLibrary({
           )}
         </div>
       ) : (
-        <div className="card-library-list">
+        <div className="card-library-list" ref={listRef}>
           {visibleCards.map((card) => (
-            <article className="card-library-row" key={card.id}>
+            <article
+              className={`card-library-row ${focusCardId === card.id ? "is-focused" : ""}`}
+              id={`card-row-${card.id}`}
+              key={card.id}
+            >
               <div className="card-library-copy">
                 <div className="card-library-meta">
                   <span>{cardSourceLabel(card)}</span>

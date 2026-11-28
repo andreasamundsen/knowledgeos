@@ -26,6 +26,8 @@ export interface Doc {
   status?: string;
   fileName?: string;
   source?: DocSource;
+  /** App-owned navigation parent. Extraction provenance stays in `source`. */
+  parentId?: string;
 }
 
 export interface Citation {
@@ -304,7 +306,11 @@ export function buildDocumentTree(docs: Doc[]): DocTreeNode[] {
   const roots: Doc[] = [];
 
   for (const doc of docs) {
-    const parentId = doc.source?.id;
+    const explicitParent = doc.parentId;
+    const parentId =
+      explicitParent && explicitParent !== doc.id && byId.has(explicitParent)
+        ? explicitParent
+        : doc.source?.id;
     if (parentId && parentId !== doc.id && byId.has(parentId)) {
       const siblings = children.get(parentId) ?? [];
       siblings.push(doc);

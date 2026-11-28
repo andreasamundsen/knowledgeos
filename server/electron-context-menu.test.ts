@@ -100,10 +100,12 @@ describe("desktop context menus", () => {
     expect(editorWithSelection.map((item) => item.label)).toEqual(
       expect.arrayContaining([
         "Extract selected text as topic",
+        "Make cards from selected text",
         "Search library for selection",
       ]),
     );
     expect(editorWithSelection.some((item) => item.command === "extract")).toBe(true);
+    expect(editorWithSelection.some((item) => item.command === "cards")).toBe(true);
     expect(editorWithSelection.filter((item) => item.role)).toHaveLength(6);
     expect(editable.filter((item) => item.role)).toHaveLength(6);
   });

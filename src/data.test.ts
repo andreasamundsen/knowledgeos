@@ -64,6 +64,22 @@ describe("buildDocumentTree", () => {
     ]);
   });
 
+  it("uses an explicit navigation parent before extraction provenance", () => {
+    const source = doc("source", "A source document.");
+    const target = doc("target", "A destination branch.");
+    const child = {
+      ...doc("child", "A filed extract.", "source"),
+      parentId: "target",
+    };
+    const tree = buildDocumentTree([source, target, child]);
+
+    expect(tree.map((entry) => [entry.doc.id, entry.depth])).toEqual([
+      ["source", 0],
+      ["target", 0],
+      ["child", 1],
+    ]);
+  });
+
   it("treats a missing parent as a root and survives a cycle", () => {
     const orphanTree = buildDocumentTree([doc("orphan", "An orphaned extract.", "missing")]);
     expect(orphanTree).toEqual([{ doc: expect.objectContaining({ id: "orphan" }), depth: 0 }]);

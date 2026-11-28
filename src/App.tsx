@@ -30,6 +30,7 @@ import {
   getProject,
   getProjectSkill,
   getReviewQueue,
+  listCards,
   listDocuments,
   listModels,
   openReviewTopic,
@@ -43,12 +44,10 @@ import {
   type ModelStatus,
 } from "./api";
 import {
-  buildDocumentTree,
   documentLabel,
   formatRelative,
   makeId,
   seedMessages,
-  wordCount,
   type ChatEdit,
   type ChatMessage,
   type Doc,
@@ -57,12 +56,21 @@ import type { ReviewQueue, ReviewQueueItem } from "./review";
 import {
   CARD_GRADES,
   CARD_GRADE_LABELS,
+  type Card,
   type CardGrade,
   type CardQueue,
   type CardQueueItem,
   type CardReviewResult,
 } from "./cards";
 import { CardLibrary } from "./CardLibrary";
+import { BranchSelect } from "./BranchSelect";
+import {
+  buildLibraryBranchOptions,
+  buildLibraryTree,
+  documentAncestorIds,
+  filterLibraryTree,
+  flattenLibraryTree,
+} from "./library";
 import {
   PROJECT_LIMITS,
   type ProjectMemory,
@@ -99,6 +107,8 @@ const ACTIVE_KEY = "knowledge-os.active.v1";
 const CHAT_KEY = "knowledge-os.chat.v2";
 const PANELS_KEY = "knowledge-os.panels.v1";
 const PANEL_WIDTHS_KEY = "knowledge-os.panel-widths.v1";
+const NEW_UNDER_KEY = "knowledge-os.new-under.v1";
+const COLLAPSED_KEY = "knowledge-os.collapsed.v1";
 
 type PanelSide = "left" | "right";
 type PanelWidths = { left: number; right: number };
@@ -137,14 +147,6 @@ interface PendingSave {
   patch: Partial<Pick<Doc, "title" | "content" | "kind">>;
   baseRevision: string;
   timer: number;
-}
-
-interface SelectionState {
-  text: string;
-  heading: string;
-  words: number;
-  left: number;
-  top: number;
 }
 
 interface CardDraftNotice {
@@ -302,6 +304,26 @@ function readSavedActive(): string {
     return localStorage.getItem(ACTIVE_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+function readNewUnder(): string {
+  try {
+    return localStorage.getItem(NEW_UNDER_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function readCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === "string"));
+  } catch {
+    return new Set();
   }
 }
 
@@ -633,8 +655,12 @@ function MessageView({
 
 export default function App() {
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [cards, setCards] = useState<Card[]>([]);
   const [activeId, setActiveId] = useState<string>(readSavedActive);
   const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
+  const [newUnder, setNewUnder] = useState(readNewUnder);
+  const [focusCardId, setFocusCardId] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("write");
   const [panels, setPanels] = useState(readPanels);
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
@@ -663,7 +689,6 @@ export default function App() {
   const [serviceOnline, setServiceOnline] = useState(true);
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [externalDoc, setExternalDoc] = useState<Doc | null>(null);
-  const [selectionAction, setSelectionAction] = useState<SelectionState | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractNotice, setExtractNotice] = useState<ExtractNotice | null>(null);
@@ -770,6 +795,41 @@ export default function App() {
     ? docs.filter((doc) => doc.source?.id === deleteTarget.id).length
     : 0;
 
+  const expandDocumentPath = useCallback(
+    (id: string) => {
+      if (!id) return;
+      const branchIds = [...documentAncestorIds(docs, id), id];
+      setCollapsed((previous) => {
+        const next = new Set(previous);
+        let changed = false;
+        for (const branchId of branchIds) {
+          if (next.delete(branchId)) changed = true;
+        }
+        return changed ? next : previous;
+      });
+    },
+    [docs],
+  );
+
+  const chooseNewUnder = useCallback(
+    (id: string) => {
+      setNewUnder(id);
+      if (id) expandDocumentPath(id);
+    },
+    [expandDocumentPath],
+  );
+
+  const toggleCollapsed = useCallback((id: string) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const branchOptions = useMemo(() => buildLibraryBranchOptions(docs), [docs]);
+
   const appClass = [
     "app",
     panels.left ? "" : "left-closed",
@@ -802,7 +862,29 @@ export default function App() {
   }, [activeId]);
 
   useEffect(() => {
-    setSelectionAction(null);
+    try {
+      localStorage.setItem(NEW_UNDER_KEY, newUnder);
+    } catch {
+      /* ignore */
+    }
+  }, [newUnder]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
+    } catch {
+      /* ignore */
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (loading) return;
+    if (newUnder && !docs.some((doc) => doc.id === newUnder)) {
+      setNewUnder("");
+    }
+  }, [docs, loading, newUnder]);
+
+  useEffect(() => {
     setExtractError(null);
     setCardDraftError(null);
   }, [activeId, mode]);
@@ -943,6 +1025,11 @@ export default function App() {
     } catch {
       /* The library status already reports service failures. */
     }
+    try {
+      setCards(await listCards());
+    } catch {
+      /* The library status already reports service failures. */
+    }
   }, []);
 
   useEffect(() => {
@@ -1059,13 +1146,21 @@ export default function App() {
     }
   }, [cardBusy]);
 
-  const openCardLibrary = useCallback(() => {
-    setMode("cards");
-    setCardView("library");
-    setCardError(null);
-    setSelectionAction(null);
+  const openCardLibrary = useCallback(
+    (focusId: string | null = null) => {
+      setMode("cards");
+      setCardView("library");
+      setCardError(null);
+      setFocusCardId(focusId);
+      void refreshCardCount();
+    },
+    [refreshCardCount],
+  );
+
+  const handleCardLibraryChanged = useCallback(() => {
     void refreshCardCount();
-  }, [refreshCardCount]);
+    if (newUnder) expandDocumentPath(newUnder);
+  }, [expandDocumentPath, newUnder, refreshCardCount]);
 
   const revealCard = useCallback(() => {
     if (!cardItem || cardRevealed) return;
@@ -1452,7 +1547,10 @@ export default function App() {
   const createDoc = useCallback(async () => {
     try {
       await flushPending();
-      const created = await createDocument({ kind: "Note" });
+      const created = await createDocument({
+        kind: "Note",
+        parentId: newUnder || null,
+      });
       setServiceOnline(true);
       setLoadError(null);
       setSaveError(null);
@@ -1461,6 +1559,7 @@ export default function App() {
       setActiveId(created.id);
       setMode("write");
       setQuery("");
+      if (newUnder) expandDocumentPath(newUnder);
       setEditorFocusToken((value) => value + 1);
     } catch (error) {
       setServiceOnline(false);
@@ -1468,7 +1567,7 @@ export default function App() {
         error instanceof Error ? error.message : "Could not create the document.",
       );
     }
-  }, [flushPending]);
+  }, [expandDocumentPath, flushPending, newUnder]);
 
   const openDocMenu = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>, doc: Doc) => {
@@ -1562,7 +1661,6 @@ export default function App() {
     setSaveState("saved");
     setSaveError(null);
     setExternalDoc(null);
-    setSelectionAction(null);
     setExtractError(null);
     setEditorResetToken((value) => value + 1);
   }, [externalDoc]);
@@ -1636,7 +1734,6 @@ export default function App() {
           setExternalDoc(busy ? fresh : null);
           setSaveState(busy ? "conflict" : "saved");
           if (!busy) {
-            setSelectionAction(null);
             setExtractError(null);
             setEditorResetToken((value) => value + 1);
           }
@@ -1676,7 +1773,6 @@ export default function App() {
       }
 
       if (event.key === "Escape") {
-        setSelectionAction(null);
         setExtractError(null);
         setDocMenu(null);
         setDeleteTarget(null);
@@ -1717,21 +1813,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [createDoc]);
 
-  const filteredDocs = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return docs;
-    return docs.filter((doc) =>
-      `${doc.title} ${doc.kind} ${doc.content}`.toLowerCase().includes(needle),
-    );
-  }, [docs, query]);
+  const libraryTree = useMemo(() => buildLibraryTree(docs, cards), [docs, cards]);
 
-  const libraryEntries = useMemo(
-    () =>
-      query.trim()
-        ? filteredDocs.map((doc) => ({ doc, depth: 0 }))
-        : buildDocumentTree(docs),
-    [docs, filteredDocs, query],
-  );
+  const libraryEntries = useMemo(() => {
+    const searching = Boolean(query.trim());
+    const tree = searching ? filterLibraryTree(libraryTree, query) : libraryTree;
+    return flattenLibraryTree(tree, collapsed, searching);
+  }, [collapsed, libraryTree, query]);
 
   const openModelSettings = useCallback(() => {
     setModelForm((current) => ({
@@ -2162,7 +2250,6 @@ export default function App() {
           );
           if (activeIdRef.current === result.document.id) {
             setExternalDoc(null);
-            setSelectionAction(null);
             setExtractError(null);
             setSaveState("saved");
             setEditorResetToken((value) => value + 1);
@@ -2206,79 +2293,8 @@ export default function App() {
     [refreshCardCount, refreshReviewCount],
   );
 
-  const captureSelection = useCallback(() => {
-    const scope =
-      mode === "review"
-        ? readingRef.current
-        : mode === "write"
-          ? document.querySelector<HTMLElement>(".mu-editor")
-          : null;
-    if (!scope) {
-      setSelectionAction(null);
-      return;
-    }
-    const selection = window.getSelection();
-    if (
-      !selection ||
-      selection.isCollapsed ||
-      selection.rangeCount === 0
-    ) {
-      setSelectionAction(null);
-      return;
-    }
-
-    const range = selection.getRangeAt(0);
-    if (!scope.contains(range.commonAncestorContainer)) {
-      setSelectionAction(null);
-      return;
-    }
-
-    const text = selection.toString().replace(/\s+/g, " ").trim();
-    if (text.length < 2) {
-      setSelectionAction(null);
-      return;
-    }
-
-    const rects = Array.from(range.getClientRects()).filter(
-      (rect) => rect.width > 0 || rect.height > 0,
-    );
-    const rect = rects[rects.length - 1] ?? range.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) {
-      setSelectionAction(null);
-      return;
-    }
-
-    const headings = Array.from(scope.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-    let heading = "";
-    for (const node of headings) {
-      if (node.compareDocumentPosition(range.startContainer) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        heading =
-          (node.textContent ?? "").replace(/^#{1,6}\s*/, "").trim() || heading;
-      }
-    }
-
-    const half = mode === "write" ? 150 : 88;
-    const left = Math.min(
-      Math.max(rect.left + rect.width / 2, half + 12),
-      window.innerWidth - half - 12,
-    );
-    const top =
-      rect.bottom + 48 > window.innerHeight
-        ? Math.max(10, rect.top - 42)
-        : rect.bottom + 10;
-
-    setSelectionAction({
-      text,
-      heading,
-      words: wordCount(text),
-      left,
-      top,
-    });
-  }, [mode]);
-
-  const extractTopic = useCallback(async (selected?: { text: string; heading: string }) => {
-    const target = selected ?? selectionAction;
-    if (!target || !activeDoc || extracting || cardDrafting) return;
+  const extractTopic = useCallback(async (selected: { text: string; heading: string }) => {
+    if (!activeDoc || extracting || cardDrafting) return;
     const sourceId = activeDoc.id;
     setExtracting(true);
     setExtractError(null);
@@ -2291,8 +2307,8 @@ export default function App() {
       }
       const fresh = await getDocument(sourceId);
       const created = await extractDocument(sourceId, {
-        quote: target.text,
-        heading: target.heading || undefined,
+        quote: selected.text,
+        heading: selected.heading || undefined,
         baseRevision: fresh.revision,
       });
       setServiceOnline(true);
@@ -2303,7 +2319,7 @@ export default function App() {
       setActiveId(sourceId);
       setMode("write");
       setQuery("");
-      setSelectionAction(null);
+      expandDocumentPath(sourceId);
       window.getSelection()?.removeAllRanges();
       setExtractNotice({
         id: created.id,
@@ -2327,11 +2343,10 @@ export default function App() {
     } finally {
       setExtracting(false);
     }
-  }, [activeDoc, cardDrafting, extracting, flushPending, selectionAction]);
+  }, [activeDoc, cardDrafting, expandDocumentPath, extracting, flushPending]);
 
-  const makeCardsFromSelection = useCallback(async () => {
-    const target = selectionAction;
-    if (!target || !activeDoc || extracting || cardDrafting) return;
+  const makeCardsFromSelection = useCallback(async (selected: { text: string; heading: string }) => {
+    if (!activeDoc || extracting || cardDrafting) return;
     if (!modelStatus?.connected) {
       openModelSettings();
       return;
@@ -2354,8 +2369,8 @@ export default function App() {
       const result = await draftCards({
         sourceId,
         baseRevision: fresh.revision,
-        quote: target.text,
-        heading: target.heading || undefined,
+        quote: selected.text,
+        heading: selected.heading || undefined,
       });
       setServiceOnline(true);
       setCardDraftNotice({
@@ -2363,8 +2378,8 @@ export default function App() {
         count: result.cards.length,
         sourceLabel: result.source.label,
       });
-      setSelectionAction(null);
       await refreshCardCount();
+      expandDocumentPath(sourceId);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setServiceOnline(true);
@@ -2386,12 +2401,12 @@ export default function App() {
   }, [
     activeDoc,
     cardDrafting,
+    expandDocumentPath,
     extracting,
     flushPending,
     modelStatus?.connected,
     openModelSettings,
     refreshCardCount,
-    selectionAction,
   ]);
 
   const undoCardDraft = useCallback(async () => {
@@ -2550,6 +2565,9 @@ export default function App() {
             case "extract":
               if (doc && text) void extractTopic({ text, heading });
               break;
+            case "cards":
+              if (text) void makeCardsFromSelection({ text, heading });
+              break;
             case "search":
               if (text) {
                 setPanels((previous) => ({ ...previous, left: true }));
@@ -2563,7 +2581,7 @@ export default function App() {
           console.error("Desktop context menu failed.", error);
         });
     },
-    [activeDoc, docs, extractTopic, selectDocument],
+    [activeDoc, docs, extractTopic, makeCardsFromSelection, selectDocument],
   );
 
   const resizePanelBy = useCallback((side: PanelSide, delta: number) => {
@@ -2699,6 +2717,12 @@ export default function App() {
             <kbd>Ctrl N</kbd>
           </button>
 
+          <BranchSelect
+            value={newUnder}
+            options={branchOptions}
+            onChange={chooseNewUnder}
+          />
+
           <button
             type="button"
             className="cards-entry"
@@ -2733,8 +2757,8 @@ export default function App() {
                   event.currentTarget.blur();
                 }
               }}
-              placeholder="Search documents"
-              aria-label="Search documents"
+              placeholder="Search library"
+              aria-label="Search documents and cards"
               spellCheck={false}
             />
             {query ? (
@@ -2755,19 +2779,21 @@ export default function App() {
           </div>
 
           <div className="list-head">
-            <span className="eyebrow">Documents</span>
+            <span className="eyebrow">Library</span>
             <span className="list-count">
-              {query ? `${filteredDocs.length} found` : `${docs.length}`}
+              {query
+                ? `${libraryEntries.length} found`
+                : `${docs.length} docs · ${cards.length} cards`}
             </span>
           </div>
 
-          <nav className="doc-list" aria-label="Documents" onScroll={() => setDocMenu(null)}>
+          <nav className="doc-list" aria-label="Library" onScroll={() => setDocMenu(null)}>
             {loading ? (
               <div className="list-loading">Opening library…</div>
-            ) : filteredDocs.length === 0 ? (
+            ) : libraryEntries.length === 0 ? (
               <div className="list-empty">
                 <Icon name="search" size={17} />
-                <p>{query ? `No documents match “${query}”.` : "No documents yet."}</p>
+                <p>{query ? `No library items match “${query}”.` : "No items yet."}</p>
                 {query ? (
                   <button type="button" onClick={() => setQuery("")}>
                     Clear search
@@ -2779,21 +2805,73 @@ export default function App() {
                 )}
               </div>
             ) : (
-              libraryEntries.map(({ doc, depth }) => {
+              libraryEntries.map((entry) => {
+                if (entry.kind === "card") {
+                  const label = entry.card.question;
+                  return (
+                    <div
+                      className="doc-row is-card"
+                      key={entry.key}
+                      data-card-id={entry.card.id}
+                    >
+                      <span
+                        className="doc-caret-slot"
+                        style={{ marginLeft: `${entry.depth * 14}px` }}
+                        aria-hidden="true"
+                      />
+                      <button
+                        type="button"
+                        className={`doc-item is-card ${
+                          mode === "cards" && focusCardId === entry.card.id
+                            ? "is-active"
+                            : ""
+                        }`}
+                        onClick={() => openCardLibrary(entry.card.id)}
+                        title={label}
+                        data-depth={entry.depth}
+                      >
+                        <span className="card-mark" aria-hidden="true">Q</span>
+                        <span className="doc-copy">
+                          <span className="doc-name">{label}</span>
+                        </span>
+                      </button>
+                    </div>
+                  );
+                }
+
+                const { doc } = entry;
                 const label = documentLabel(doc.content, "Untitled");
+                const hasChildren = entry.children.length > 0;
+                const isCollapsed = collapsed.has(doc.id);
                 return (
-                  <div className="doc-row" key={doc.id} data-doc-id={doc.id}>
+                  <div className="doc-row" key={entry.key} data-doc-id={doc.id}>
+                    <span
+                      className="doc-caret-slot"
+                      style={{ marginLeft: `${entry.depth * 14}px` }}
+                    >
+                      {hasChildren ? (
+                        <button
+                          type="button"
+                          className={`doc-caret ${isCollapsed ? "" : "is-open"}`}
+                          onClick={() => toggleCollapsed(doc.id)}
+                          aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${label}`}
+                          aria-expanded={!isCollapsed}
+                          title={isCollapsed ? "Expand branch" : "Collapse branch"}
+                        >
+                          <Icon name="chevronRight" size={11} />
+                        </button>
+                      ) : null}
+                    </span>
                     <button
                       type="button"
                       className={`doc-item ${doc.id === activeId ? "is-active" : ""} ${
-                        depth > 0 ? "is-child" : ""
+                        entry.depth > 0 ? "is-child" : ""
                       }`}
-                      style={{ paddingLeft: `${9 + depth * 14}px` }}
                       onClick={() => {
                         selectDocument(doc);
                       }}
                       aria-current={doc.id === activeId ? "page" : undefined}
-                      data-depth={depth}
+                      data-depth={entry.depth}
                       title={label}
                     >
                       <span className={`kind-dot kind-${doc.kind.toLowerCase()}`} />
@@ -2852,76 +2930,6 @@ export default function App() {
       />
 
       <main className="stage" aria-label="Document workspace">
-        {mode === "review" && selectionAction && !extracting && (
-          <button
-            type="button"
-            className="extract-action"
-            style={{ left: selectionAction.left, top: selectionAction.top }}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void extractTopic()}
-            aria-label="Extract selected text as a new topic"
-            title="Create a new topic from the selected text"
-          >
-            <Icon name="extract" size={13} />
-            <span>Extract topic</span>
-            <span className="extract-words">{selectionAction.words}w</span>
-          </button>
-        )}
-        {mode === "review" && selectionAction && extracting && (
-          <button
-            type="button"
-            className="extract-action is-busy"
-            style={{ left: selectionAction.left, top: selectionAction.top }}
-            disabled
-          >
-            <span className="extract-spinner" />
-            <span>Extracting…</span>
-          </button>
-        )}
-        {mode === "write" && selectionAction && (
-          <div
-            className="selection-actions"
-            style={{ left: selectionAction.left, top: selectionAction.top }}
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            <button
-              type="button"
-              className="extract-action selection-action"
-              onClick={() => void extractTopic()}
-              disabled={extracting || cardDrafting}
-              aria-label="Extract selected text as a new topic"
-              title="Create a new topic from the selected text"
-            >
-              {extracting ? (
-                <span className="extract-spinner" />
-              ) : (
-                <Icon name="extract" size={13} />
-              )}
-              <span>{extracting ? "Extracting…" : "Extract topic"}</span>
-            </button>
-            <button
-              type="button"
-              className="extract-action selection-action selection-action--cards"
-              onClick={() => void makeCardsFromSelection()}
-              disabled={extracting || cardDrafting}
-              aria-label="Make review cards from the selected text"
-              title={
-                modelStatus?.connected
-                  ? "Draft cards from the selected text"
-                  : "Connect a tool-capable model to make cards"
-              }
-            >
-              {cardDrafting ? (
-                <span className="extract-spinner" />
-              ) : (
-                <Icon name="spark" size={13} />
-              )}
-              <span>{cardDrafting ? "Making cards…" : "Make cards"}</span>
-            </button>
-            <span className="extract-words">{selectionAction.words}w</span>
-          </div>
-        )}
-
         {loadError && !loading && (
           <div className="service-banner" role="alert">
             <span>{loadError}</span>
@@ -2971,7 +2979,7 @@ export default function App() {
                     <button
                       type="button"
                       className="review-open"
-                      onClick={openCardLibrary}
+                      onClick={() => openCardLibrary()}
                       disabled={cardBusy}
                       title="Browse all cards in the card library."
                     >
@@ -2997,14 +3005,18 @@ export default function App() {
               </div>
             </header>
 
-            <div className="stage-body card-stage" onScroll={() => setSelectionAction(null)}>
+            <div className="stage-body card-stage">
               {cardView === "library" ? (
                 <CardLibrary
                   dueCount={cardDueCount}
                   onReview={() => void startCards()}
-                  onChanged={() => void refreshCardCount()}
+                  onChanged={handleCardLibraryChanged}
                   onOpenSource={openCardSource}
                   sourceAvailable={cardSourceAvailable}
+                  newUnder={newUnder}
+                  branchOptions={branchOptions}
+                  onNewUnderChange={chooseNewUnder}
+                  focusCardId={focusCardId}
                 />
               ) : cardError && !cardItem ? (
                 <div className="stage-empty card-empty">
@@ -3115,7 +3127,7 @@ export default function App() {
                   <p>
                     {cardQueue
                       ? cardQueue.total === 0
-                        ? "Create a card in the card library, or select a passage in Write and choose Make cards."
+                        ? "Create a card in the card library, or right-click a selected passage in Write and choose Make cards."
                         : nextCardDue
                           ? `Next card is due ${formatCardDue(nextCardDue)}.`
                           : "Cards will appear here when they are due."
@@ -3126,7 +3138,7 @@ export default function App() {
                       <button
                         type="button"
                         className="new-doc empty-action"
-                        onClick={openCardLibrary}
+                        onClick={() => openCardLibrary()}
                       >
                         <span>Manage cards</span>
                       </button>
@@ -3238,7 +3250,7 @@ export default function App() {
               </div>
             </header>
 
-            <div className="stage-body" ref={reviewBodyRef} onScroll={() => setSelectionAction(null)}>
+            <div className="stage-body" ref={reviewBodyRef}>
               {reviewError && !reviewDoc ? (
                 <div className="stage-empty review-empty">
                   <div className="empty-mark">
@@ -3263,8 +3275,6 @@ export default function App() {
                   <article
                     ref={readingRef}
                     className="markdown"
-                    onMouseUp={captureSelection}
-                    onKeyUp={captureSelection}
                     dangerouslySetInnerHTML={{ __html: renderMarkdown(reviewDoc.content) }}
                   />
                 </div>
@@ -3368,7 +3378,7 @@ export default function App() {
               </div>
             </header>
 
-            <div className="stage-body project-body" ref={projectBodyRef} onScroll={() => setSelectionAction(null)}>
+            <div className="stage-body project-body" ref={projectBodyRef}>
               {!projectLoaded ? (
                 <div className="stage-empty project-empty">
                   <div className="empty-mark">
@@ -3723,12 +3733,7 @@ export default function App() {
               </div>
             </header>
 
-            <div
-              className="stage-body"
-              onScroll={() => setSelectionAction(null)}
-              onMouseUp={captureSelection}
-              onKeyUp={captureSelection}
-            >
+            <div className="stage-body">
               <div
                 className={`editor-wrap editor-wrap-rich${
                   sourceExtracts.length > 0 ? " has-extracts" : ""
