@@ -4,11 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BundleStore,
+  CollectionConflictError,
   ConflictError,
   NotFoundError,
   ValidationError,
 } from "./store";
-import { seedDocs, titleFromSelection } from "../src/data";
+import { COLLECTION_ROOT_ID, seedDocs, titleFromSelection } from "../src/data";
 
 const roots: string[] = [];
 
@@ -91,6 +92,48 @@ describe("BundleStore", () => {
     const updated = await store.update(child.id, { content: "Still filed." });
     expect(updated.parentId).toBe(parent.id);
     expect(updated.source).toBeUndefined();
+  });
+
+  it("reads and renames the collection manifest with revision checking", async () => {
+    const store = await makeStore();
+    const initial = await store.getCollection();
+    expect(initial.name).toBe("Knowledge OS library");
+
+    const renamed = await store.renameCollection({
+      name: "Research collection",
+      baseRevision: initial.revision,
+    });
+    expect(renamed.name).toBe("Research collection");
+    expect((await store.getCollection()).name).toBe("Research collection");
+
+    await expect(
+      store.renameCollection({
+        name: "Stale name",
+        baseRevision: initial.revision,
+      }),
+    ).rejects.toBeInstanceOf(CollectionConflictError);
+  });
+
+  it("normalizes the root sentinel to a top-level document without changing provenance", async () => {
+    const store = await makeStore();
+    const doc = await store.create({
+      content: "At the root.",
+      parentId: COLLECTION_ROOT_ID,
+    });
+    expect(doc.parentId).toBeUndefined();
+    expect(doc.source).toBeUndefined();
+
+    const parent = await store.create({ content: "A branch." });
+    const moved = await store.update(doc.id, {
+      parentId: parent.id,
+      baseRevision: doc.revision,
+    });
+    expect(moved.parentId).toBe(parent.id);
+    const rooted = await store.update(doc.id, {
+      parentId: COLLECTION_ROOT_ID,
+      baseRevision: moved.revision,
+    });
+    expect(rooted.parentId).toBeUndefined();
   });
 
   it("creates a document without persisting a title and derives its label from text", async () => {

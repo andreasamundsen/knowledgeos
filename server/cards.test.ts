@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CARD_BATCH_LIMIT } from "../src/cards";
+import { COLLECTION_ROOT_ID } from "../src/data";
 import { CardConflictError, CardStore } from "./cards";
 
 let root: string;
@@ -31,8 +32,7 @@ describe("CardStore", () => {
     ]);
 
     expect(cards).toHaveLength(1);
-    expect(cards[0].sourceId).toBe("doc_source");
-    expect(cards[0].sourceQuote).toBe(source.quote);
+    expect(cards[0].sourceLabel).toBe("A source");
     expect(cards[0].parentId).toBe(source.id);
     expect(await store.list()).toEqual(cards);
     expect(await fs.readdir(root)).toContain("cards.jsonl");
@@ -66,21 +66,20 @@ describe("CardStore", () => {
       { question: "What is a proposition?", answer: "A truth-evaluable claim." },
     ]);
 
-    expect(card.sourceId).toBeUndefined();
     expect(card.sourceLabel).toBeUndefined();
-    expect(card.sourceQuote).toBeUndefined();
     expect(card.parentId).toBeUndefined();
     expect(await store.get(card.id)).toEqual(card);
   });
 
-  it("files cards under an explicit navigation parent and keeps source provenance", async () => {
+  it("files cards under an explicit navigation parent and keeps the source label", async () => {
     const [sourceCard] = await store.createMany(
       source,
       [{ question: "Where was this card filed?", answer: "Under the source." }],
       "doc_branch",
     );
-    expect(sourceCard.sourceId).toBe("doc_source");
+    expect(sourceCard.sourceLabel).toBe("A source");
     expect(sourceCard.parentId).toBe("doc_branch");
+    expect(sourceCard).not.toHaveProperty("sourceId");
 
     const [manualCard] = await store.createMany(
       null,
@@ -88,10 +87,26 @@ describe("CardStore", () => {
       "doc_branch",
     );
     expect(manualCard.parentId).toBe("doc_branch");
-    expect(manualCard.sourceId).toBeUndefined();
+    expect(manualCard.sourceLabel).toBeUndefined();
   });
 
-  it("updates a card with a revision check and preserves its source", async () => {
+  it("moves a card between navigation parents and back to the root", async () => {
+    const [card] = await store.createMany(null, [
+      { question: "Where does this card live?", answer: "In the tree." },
+    ]);
+    const filed = await store.update(card.id, {
+      parentId: "card_parent",
+      baseRevision: card.revision,
+    });
+    expect(filed.parentId).toBe("card_parent");
+    const rooted = await store.update(card.id, {
+      parentId: COLLECTION_ROOT_ID,
+      baseRevision: filed.revision,
+    });
+    expect(rooted.parentId).toBeUndefined();
+  });
+
+  it("updates a card with a revision check and preserves its source label", async () => {
     const [card] = await store.createMany(source, [
       { question: "What is the goal?", answer: "To remember the right things." },
     ]);
@@ -102,7 +117,7 @@ describe("CardStore", () => {
       baseRevision: card.revision,
     });
     expect(updated.question).toBe("What is the aim?");
-    expect(updated.sourceId).toBe(card.sourceId);
+    expect(updated.sourceLabel).toBe(card.sourceLabel);
     expect(updated.parentId).toBe(card.parentId);
     expect(updated.revision).not.toBe(card.revision);
     expect((await store.get(card.id))?.question).toBe("What is the aim?");
@@ -113,6 +128,39 @@ describe("CardStore", () => {
         baseRevision: card.revision,
       }),
     ).rejects.toBeInstanceOf(CardConflictError);
+  });
+
+  it("migrates a legacy source link into navigation while dropping the link and quote", async () => {
+    const legacy = {
+      id: "card_legacy",
+      question: "A legacy card?",
+      answer: "It keeps its label and branch.",
+      sourceId: "doc_source",
+      sourceLabel: "A source",
+      sourceRevision: "rev_1",
+      sourceQuote: "A quoted passage.",
+      createdAt: "2026-11-27T00:00:00.000Z",
+      revision: "legacy_revision",
+    };
+    await fs.writeFile(store.path, `${JSON.stringify(legacy)}\n`, "utf8");
+
+    const [card] = await store.list();
+    expect(card.parentId).toBe("doc_source");
+    expect(card.sourceLabel).toBe("A source");
+    expect(card).not.toHaveProperty("sourceId");
+    expect(card).not.toHaveProperty("sourceRevision");
+    expect(card).not.toHaveProperty("sourceQuote");
+
+    await store.update(card.id, {
+      question: "A revised legacy card?",
+      baseRevision: card.revision,
+    });
+    const raw = await fs.readFile(store.path, "utf8");
+    expect(raw).not.toContain('"sourceId"');
+    expect(raw).not.toContain('"sourceRevision"');
+    expect(raw).not.toContain('"sourceQuote"');
+    expect(raw).toContain('"sourceLabel":"A source"');
+    expect(raw).toContain('"parentId":"doc_source"');
   });
 
   it("deletes a card only with the current revision", async () => {

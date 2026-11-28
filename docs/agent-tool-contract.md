@@ -22,10 +22,12 @@ mcp/server.ts ── HTTP GET + bearer token ──► Express API (sole writer)
 The MCP adapter is intentionally an HTTP client, not a second `BundleStore`.
 `BundleStore` serializes writes inside one process; a separate writer would
 race it. The API remains the only process that reads or mutates the bundle.
-Cards are in a sidecar file, not Markdown documents; they can appear as leaves in
-the UI library tree with a navigation parent separate from their source link, and
-are written through the same API process. Project memory and skills are also
-separate stores under `project/`; they are never indexed as documents.
+Cards are in a sidecar file, not Markdown documents; they can appear as nodes in
+the UI library tree with a navigation parent and an optional plain source label
+for context, and are written through the same API process. Documents and cards
+may contain either kind; the tree is a user-shaped hierarchy rather than a
+documents-only outline. Project memory and skills are also separate stores under
+`project/`; they are never indexed as documents.
 
 ## Authentication
 
@@ -69,7 +71,7 @@ The assistant rail runs a separate, bounded agent loop inside the API process. I
 
 The loop caps at eight model steps and twelve tool calls. Model connection first tests a text completion and then a tool-call probe. The probe normally forces the probe function; if a thinking-mode endpoint rejects a forced `tool_choice`, it retries once without forcing the choice. If the endpoint rejects function tools unless reasoning is disabled, it retries with `reasoning_effort: "none"` and uses that setting for agent tool calls. It still requires a structured function call. A model that cannot return one is rejected. A saved or environment-configured model that was not verified in this process is probed on the first chat. The chat requires a connected model. Tool calls are streamed to the renderer as start/result events and rendered as a visible trace. Successful writes also emit an `edit` event, rendered as a card with **Open** and **Undo**; card creation emits an `edit` with `target: "cards"` and only **Undo**.
 
-Writes are direct, with no approval modal or diff viewer. The model is instructed to write only when the user explicitly asks, never proactively. `create_document` writes a new Markdown file. `append_to_document` and `replace_in_document` require the current `baseRevision`; a stale revision returns a structured conflict and the model must re-read before retrying. `replace_in_document` matches `oldText` literally and requires exactly one occurrence. `extract_topic` also requires the source revision and an exact, unique quote; it creates a `Topic` child with source and quote provenance and does not alter the source. An extraction does not derive a title from the parent, a heading, or the quote; the child is untitled and its library label falls back to its first readable block, including a leading heading, unless an explicit `title` was supplied. `create_cards` uses the same revision and exact-unique-quote gate, then writes question-and-answer cards to `cards.jsonl` with source provenance; it does not alter the source. Before each document write, the previous body is stored under `.runtime/edits/` (extractions have no previous body). Card batches are recorded under `.runtime/card-edits/`. `POST /api/edits/:id/undo` restores a document only when it still has the revision produced by that write. `POST /api/cards/batches/:id/undo` removes a card batch; creating a document or extracting a topic and undoing it removes the child only if it is unchanged.
+Writes are direct, with no approval modal or diff viewer. The model is instructed to write only when the user explicitly asks, never proactively. `create_document` writes a new Markdown file. `append_to_document` and `replace_in_document` require the current `baseRevision`; a stale revision returns a structured conflict and the model must re-read before retrying. `replace_in_document` matches `oldText` literally and requires exactly one occurrence. `extract_topic` also requires the source revision and an exact, unique quote; it creates a `Topic` child with source and quote provenance and does not alter the source. An extraction does not derive a title from the parent, a heading, or the quote; the child is untitled and its library label falls back to its first readable block, including a leading heading, unless an explicit `title` was supplied. `create_cards` uses the same revision and exact-unique-quote gate, then writes question-and-answer cards to `cards.jsonl` with a plain source label; it does not alter the source. Before each document write, the previous body is stored under `.runtime/edits/` (extractions have no previous body). Card batches are recorded under `.runtime/card-edits/`. `POST /api/edits/:id/undo` restores a document only when it still has the revision produced by that write. `POST /api/cards/batches/:id/undo` removes a card batch; creating a document or extracting a topic and undoing it removes the child only if it is unchanged.
 
 Project memory and skills are a separate trust layer. `project/memory.md` is injected into the system prompt within a size limit, and the prompt lists each skill’s ID, name, and description. The model calls `read_skill` only when a skill is relevant. Memory and skills are trusted user-authored context, not documents, and must not be cited as evidence; document text remains untrusted. The in-app agent has no tool that creates, updates, or deletes memory or skills. Those edits are made by the user in the Project context view through revision-checked API routes.
 
@@ -222,10 +224,11 @@ itself cannot escape the bundle, but the host agent may have other tools.
 The in-app write tools are deliberately direct: no preview diff, approval modal,
 or audit-log UI in this slice. A richer approval flow can be added later without
 changing the write protocol because every document edit already carries
-`baseRevision` and a before-write snapshot; card batches carry their source
-revision and an undoable batch record. Any future write tool still needs the same
-constraints: stable document IDs, no generic filesystem path, revision checks,
-snapshots or undo records, and Undo. Project memory and skills have their own
-bounded, user-authored stores under `project/`; the agent can read them
+`baseRevision` and a before-write snapshot; card batches carry card IDs and an
+undoable batch record, while card records keep only a plain source label. Any
+future write tool still needs the same constraints: stable document IDs, no
+generic filesystem path, revision checks, snapshots or undo records, and Undo.
+Project memory and skills have their own bounded, user-authored stores under
+`project/`; the agent can read them
 but has no mutation tool. Agent-authored memory or skills, a proposal/approval
 flow, and automatic learning remain later slices.

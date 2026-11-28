@@ -45,7 +45,9 @@ describe("AgentCardWrites", () => {
     });
 
     expect(result.cards).toHaveLength(1);
-    expect(result.cards[0].sourceId).toBe(source.id);
+    expect(result.cards[0].sourceLabel).toBe("Source");
+    expect(result.cards[0].parentId).toBe(source.id);
+    expect(result.cards[0]).not.toHaveProperty("sourceId");
     expect(result.batch.cardIds).toHaveLength(1);
     expect((await cards.list())[0].question).toBe("What is the goal?");
     expect((await store.get(source.id))?.content).toBe(source.content);

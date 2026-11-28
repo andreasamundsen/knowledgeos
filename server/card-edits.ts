@@ -44,7 +44,6 @@ export class CardEditHistory {
         typeof item.id !== "string" ||
         !Array.isArray(item.cardIds) ||
         item.cardIds.some((cardId) => typeof cardId !== "string") ||
-        (typeof item.sourceId !== "string" && item.sourceId !== null) ||
         typeof item.label !== "string" ||
         typeof item.createdAt !== "string" ||
         (item.status !== "applied" && item.status !== "undone")
@@ -55,7 +54,6 @@ export class CardEditHistory {
         version: 1,
         id: item.id,
         cardIds: item.cardIds as string[],
-        sourceId: item.sourceId,
         label: item.label,
         createdAt: item.createdAt,
         status: item.status,

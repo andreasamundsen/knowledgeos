@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -19,12 +20,14 @@ import {
   connectModel,
   createDocument,
   createProjectSkill,
+  deleteCard,
   deleteDocument,
   deleteProjectSkill,
   disconnectModel,
   draftCards,
   extractDocument,
   getCardQueue,
+  getCollection,
   getDocument,
   getModelStatus,
   getProject,
@@ -34,6 +37,7 @@ import {
   listDocuments,
   listModels,
   openReviewTopic,
+  renameCollection,
   reviewCard,
   streamChat,
   undoCardBatch,
@@ -45,6 +49,7 @@ import {
   type ModelStatus,
 } from "./api";
 import {
+  COLLECTION_ROOT_ID,
   documentTitle,
   formatRelative,
   makeId,
@@ -64,12 +69,13 @@ import {
   type CardQueueItem,
   type CardReviewResult,
 } from "./cards";
-import { CardLibrary } from "./CardLibrary";
+import { CardEditor } from "./CardEditor";
 import {
-  buildLibraryTree,
+  buildCollectionTree,
   documentAncestorIds,
   filterLibraryTree,
   flattenLibraryTree,
+  type LibraryNode,
 } from "./library";
 import {
   PROJECT_LIMITS,
@@ -162,6 +168,8 @@ const PANEL_LIMITS = {
 const PANEL_STAGE_MIN = 400;
 const PANEL_GAP_TOTAL = 20;
 const APP_PADDING = 24;
+const libraryIndent = (depth: number): number =>
+  depth === 0 ? 0 : depth * 14 + 8;
 
 type ViewMode = "write" | "review" | "cards" | "project";
 type SaveState = "saved" | "saving" | "conflict" | "error";
@@ -181,6 +189,8 @@ type IconName =
   | "trash"
   | "clock"
   | "x"
+  | "folder"
+  | "pencil"
   | "settings";
 
 interface PendingSave {
@@ -213,6 +223,10 @@ interface DocMenuState {
   id: string;
   left: number;
   top: number;
+}
+
+interface BulkDeleteState {
+  keys: string[];
 }
 
 interface SettingsMenuState {
@@ -313,6 +327,18 @@ const iconPaths: Record<IconName, ReactNode> = {
     </>
   ),
   x: <path d="m6.5 6.5 11 11m0-11-11 11" />,
+  folder: (
+    <>
+      <path d="M3.5 7.5h6l1.8 2h9.2v9.5h-17z" />
+      <path d="M3.5 7.5V5.2h5l1.4 2.3" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="m4.5 16.8-.7 3.4 3.4-.7L18.8 7.9l-2.7-2.7z" />
+      <path d="m14.9 6.4 2.7 2.7" />
+    </>
+  ),
   settings: (
     <>
       <path d="M4 7h5M13 7h7M4 17h7M15 17h5" />
@@ -715,13 +741,34 @@ function MessageView({
   );
 }
 
+function librarySubtreeKeys(node: LibraryNode): Set<string> {
+  const keys = new Set<string>();
+  const visit = (current: LibraryNode) => {
+    keys.add(current.key);
+    for (const child of current.children) visit(child);
+  };
+  visit(node);
+  return keys;
+}
+
+function indexLibraryNodes(node: LibraryNode, map: Map<string, LibraryNode>): void {
+  map.set(node.key, node);
+  for (const child of node.children) indexLibraryNodes(child, map);
+}
+
 export default function App() {
   useTextFieldUndo();
   const [docs, setDocs] = useState<Doc[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [activeId, setActiveId] = useState<string>(readSavedActive);
+  const [collectionName, setCollectionName] = useState("Collection");
+  const [collectionRevision, setCollectionRevision] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [treeNotice, setTreeNotice] = useState<string | null>(null);
   const [focusCardId, setFocusCardId] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("write");
   const [panels, setPanels] = useState(readPanels);
@@ -762,9 +809,13 @@ export default function App() {
   const [undoingCardDraft, setUndoingCardDraft] = useState(false);
   const [docMenu, setDocMenu] = useState<DocMenuState | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<SettingsMenuState | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Doc | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [bulkDelete, setBulkDelete] = useState<BulkDeleteState | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
+  const [collectionRenameOpen, setCollectionRenameOpen] = useState(false);
+  const [collectionDraft, setCollectionDraft] = useState("");
+  const [collectionRenameError, setCollectionRenameError] = useState<string | null>(null);
+  const [collectionRenaming, setCollectionRenaming] = useState(false);
   const [editorFocusToken, setEditorFocusToken] = useState(0);
   const [editorResetToken, setEditorResetToken] = useState(0);
   const [dueCount, setDueCount] = useState(0);
@@ -781,7 +832,6 @@ export default function App() {
   const [reviewCardDraft, setReviewCardDraft] = useState<ReviewCardDraft | null>(null);
   const [reviewCardSaving, setReviewCardSaving] = useState(false);
   const [reviewCardError, setReviewCardError] = useState<string | null>(null);
-  const [cardView, setCardView] = useState<"library" | "edit">("library");
   const [newCardParent, setNewCardParent] = useState<string | null | undefined>(undefined);
   const [cardDueCount, setCardDueCount] = useState(0);
   const [nextCardDue, setNextCardDue] = useState<string | null>(null);
@@ -828,6 +878,7 @@ export default function App() {
     left: number;
     right: number;
   } | null>(null);
+  const draggingKeysRef = useRef<string[]>([]);
 
   const activeDoc = docs.find((doc) => doc.id === activeId) ?? null;
   const sourceExtracts = useMemo(
@@ -876,14 +927,11 @@ export default function App() {
   const projectMemoryDirty =
     projectMemory !== null && projectMemoryDraft !== projectMemory.content;
   const menuDoc = docMenu ? (docs.find((doc) => doc.id === docMenu.id) ?? null) : null;
-  const deleteChildCount = deleteTarget
-    ? docs.filter((doc) => doc.source?.id === deleteTarget.id).length
-    : 0;
 
   const expandDocumentPath = useCallback(
     (id: string) => {
       if (!id) return;
-      const branchIds = [...documentAncestorIds(docs, id), id];
+      const branchIds = [...documentAncestorIds(docs, id, cards), id];
       setCollapsed((previous) => {
         const next = new Set(previous);
         let changed = false;
@@ -893,7 +941,7 @@ export default function App() {
         return changed ? next : previous;
       });
     },
-    [docs],
+    [cards, docs],
   );
 
   const toggleCollapsed = useCallback((id: string) => {
@@ -1089,6 +1137,13 @@ export default function App() {
       setDocs(documents);
       setServiceOnline(true);
       setSaveError(null);
+      try {
+        const collection = await getCollection();
+        setCollectionName(collection.name);
+        setCollectionRevision(collection.revision);
+      } catch {
+        /* A missing collection manifest should not hide the library. */
+      }
       const saved = readSavedActive();
       const nextId =
         saved && documents.some((doc) => doc.id === saved)
@@ -1322,27 +1377,11 @@ export default function App() {
     [],
   );
 
-  const openCardLibrary = useCallback(
-    (focusId: string | null = null) => {
-      void (async () => {
-        if (!(await flushCardEditorRef.current())) return;
-        setMode("cards");
-        setCardView("library");
-        setCardError(null);
-        setFocusCardId(focusId);
-        setNewCardParent(undefined);
-        void refreshCardCount();
-      })();
-    },
-    [refreshCardCount],
-  );
-
   const openCardEditor = useCallback(
     (cardId: string) => {
       void (async () => {
         if (!(await flushCardEditorRef.current())) return;
         setMode("cards");
-        setCardView("edit");
         setCardError(null);
         setFocusCardId(cardId);
         setNewCardParent(undefined);
@@ -1357,7 +1396,6 @@ export default function App() {
       void (async () => {
         if (!(await flushCardEditorRef.current())) return;
         setMode("cards");
-        setCardView("library");
         setCardError(null);
         setFocusCardId(null);
         setNewCardParent(parentId);
@@ -1372,9 +1410,14 @@ export default function App() {
     setNewCardParent(undefined);
   }, []);
 
-  const handleCardLibraryChanged = useCallback(() => {
+  const handleCardChanged = useCallback(() => {
     void refreshCardCount();
   }, [refreshCardCount]);
+
+  const requestCardDelete = useCallback((card: Card) => {
+    setBulkDelete({ keys: [`card:${card.id}`] });
+    setBulkDeleteError(null);
+  }, []);
 
   const revealCard = useCallback(() => {
     if (!cardItem || cardRevealed) return;
@@ -1412,7 +1455,6 @@ export default function App() {
     void (async () => {
       if (!(await flushCardEditorRef.current())) return;
       setMode("write");
-      setCardView("library");
       setFocusCardId(null);
       setNewCardParent(undefined);
       setCardRevealed(false);
@@ -1599,7 +1641,6 @@ export default function App() {
       }
       if (mode === "cards") {
         setMode("write");
-        setCardView("library");
         setCardRevealed(false);
         setCardGraded(false);
         setCardGradeResult(null);
@@ -1629,6 +1670,97 @@ export default function App() {
     },
     [mode, selectDocumentNow],
   );
+
+  const libraryTree = useMemo(
+    () => buildCollectionTree(docs, cards, collectionName),
+    [cards, collectionName, docs],
+  );
+  const libraryNodeByKey = useMemo(() => {
+    const nodes = new Map<string, LibraryNode>();
+    indexLibraryNodes(libraryTree, nodes);
+    return nodes;
+  }, [libraryTree]);
+  const libraryEntries = useMemo(() => {
+    const searching = Boolean(query.trim());
+    const tree = searching ? filterLibraryTree([libraryTree], query) : [libraryTree];
+    return flattenLibraryTree(tree, collapsed, searching);
+  }, [collapsed, libraryTree, query]);
+  const selectableEntries = useMemo(
+    () => libraryEntries.filter((entry) => entry.kind !== "collection"),
+    [libraryEntries],
+  );
+
+  const clearLibrarySelection = useCallback(() => {
+    setSelectedKeys(new Set());
+    setSelectionAnchor(null);
+    setTreeNotice(null);
+  }, []);
+
+  const toggleLibrarySelection = useCallback(
+    (node: LibraryNode) => {
+      if (node.kind === "collection") return;
+      setSelectedKeys((previous) => {
+        const next = new Set(previous);
+        if (next.has(node.key)) next.delete(node.key);
+        else next.add(node.key);
+        return next;
+      });
+      setSelectionAnchor(node.key);
+    },
+    [],
+  );
+
+  const selectLibraryRange = useCallback(
+    (targetKey: string) => {
+      const targetIndex = selectableEntries.findIndex((entry) => entry.key === targetKey);
+      if (targetIndex < 0) return;
+      const anchorIndex = selectionAnchor
+        ? selectableEntries.findIndex((entry) => entry.key === selectionAnchor)
+        : -1;
+      const start = anchorIndex >= 0 ? Math.min(anchorIndex, targetIndex) : targetIndex;
+      const end = anchorIndex >= 0 ? Math.max(anchorIndex, targetIndex) : targetIndex;
+      const next = new Set<string>();
+      for (let index = start; index <= end; index += 1) {
+        const node = selectableEntries[index];
+        for (const key of librarySubtreeKeys(node)) next.add(key);
+      }
+      setSelectedKeys(next);
+      setSelectionAnchor(targetKey);
+    },
+    [selectableEntries, selectionAnchor],
+  );
+
+  const handleLibraryItemClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>, node: LibraryNode) => {
+      if (node.kind === "collection") return;
+      if (event.shiftKey) {
+        event.preventDefault();
+        selectLibraryRange(node.key);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+        toggleLibrarySelection(node);
+        return;
+      }
+      clearLibrarySelection();
+      if (node.kind === "document") selectDocument(node.doc);
+      else openCardEditor(node.card.id);
+    },
+    [clearLibrarySelection, openCardEditor, selectDocument, selectLibraryRange, toggleLibrarySelection],
+  );
+
+  useEffect(() => {
+    if (selectedKeys.size === 0) return;
+    const validKeys = new Set(libraryNodeByKey.keys());
+    setSelectedKeys((previous) => {
+      const next = new Set([...previous].filter((key) => validKeys.has(key)));
+      return next.size === previous.size ? previous : next;
+    });
+    if (selectionAnchor && !validKeys.has(selectionAnchor)) {
+      setSelectionAnchor(null);
+    }
+  }, [libraryNodeByKey, selectedKeys.size, selectionAnchor]);
 
   const openExtract = useCallback(
     (id: string) => {
@@ -1673,22 +1805,6 @@ export default function App() {
       selectDocument(target);
     },
     [docs, goToReviewIndex, mode, reviewIndex, reviewSession, selectDocument],
-  );
-
-  const openCardSource = useCallback(
-    (sourceId: string) => {
-      const source = docs.find((doc) => doc.id === sourceId);
-      if (source) {
-        setCardError(null);
-        selectDocument(source);
-      }
-    },
-    [docs, selectDocument],
-  );
-
-  const cardSourceAvailable = useCallback(
-    (sourceId?: string) => Boolean(sourceId && docs.some((doc) => doc.id === sourceId)),
-    [docs],
   );
 
   useEffect(() => {
@@ -2002,68 +2118,6 @@ export default function App() {
     });
   }, [settingsMenu]);
 
-  const performDelete = useCallback(async () => {
-    if (!deleteTarget || deleting) return;
-    const target = deleteTarget;
-    setDeleting(true);
-    setDeleteError(null);
-
-    const removeLocally = () => {
-      const remaining = docsRef.current.filter((doc) => doc.id !== target.id);
-      setDocs(remaining);
-      if (mode === "review") {
-        setMode("write");
-        setReviewSession(null);
-        setReviewIndex(0);
-        setReviewError(null);
-        setCardRevealed(false);
-        setCardGraded(false);
-        setCardGradeResult(null);
-        setCardError(null);
-      }
-      if (mode === "cards") {
-        setMode("write");
-        setCardView("library");
-        setCardRevealed(false);
-        setCardGraded(false);
-        setCardGradeResult(null);
-        setCardError(null);
-      }
-      if (activeIdRef.current === target.id) {
-        setActiveId(remaining[0]?.id ?? "");
-        if (remaining.length === 0) setMode("write");
-      }
-      if (externalDoc?.id === target.id) setExternalDoc(null);
-      setSaveState("saved");
-      setSaveError(null);
-      setDocMenu(null);
-      setDeleteTarget(null);
-    };
-
-    try {
-      const pending = pendingSave.current;
-      if (pending?.id === target.id) {
-        window.clearTimeout(pending.timer);
-        pendingSave.current = null;
-      }
-      await deleteDocument(target.id);
-      setServiceOnline(true);
-      removeLocally();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        setServiceOnline(true);
-        removeLocally();
-      } else {
-        setServiceOnline(error instanceof ApiError);
-        setDeleteError(
-          error instanceof Error ? error.message : "Could not delete the document.",
-        );
-      }
-    } finally {
-      setDeleting(false);
-    }
-  }, [deleteTarget, deleting, externalDoc, mode]);
-
   const reloadActive = useCallback(() => {
     if (!externalDoc) return;
     const pending = pendingSave.current;
@@ -2085,9 +2139,16 @@ export default function App() {
   const refreshFromDisk = useCallback(async () => {
     const seq = ++refreshSeq.current;
     try {
-      const fresh = await listDocuments();
+      const [fresh, collection] = await Promise.all([
+        listDocuments(),
+        getCollection().catch(() => null),
+      ]);
       if (seq !== refreshSeq.current) return;
       setServiceOnline(true);
+      if (collection) {
+        setCollectionName(collection.name);
+        setCollectionRevision(collection.revision);
+      }
       const active = docsRef.current.find((doc) => doc.id === activeIdRef.current);
       const freshActive = fresh.find((doc) => doc.id === activeIdRef.current);
       const busy =
@@ -2193,8 +2254,6 @@ export default function App() {
         setExtractError(null);
         setDocMenu(null);
         setSettingsMenu(null);
-        setDeleteTarget(null);
-        setDeleteError(null);
         setProjectDeleteTarget(null);
         setProjectDeleteError(null);
         setProjectSkillError(null);
@@ -2231,13 +2290,386 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [createDoc]);
 
-  const libraryTree = useMemo(() => buildLibraryTree(docs, cards), [docs, cards]);
+  const selectedVisibleKeys = useMemo(
+    () => new Set(selectableEntries.map((entry) => entry.key)),
+    [selectableEntries],
+  );
+  const selectedHiddenCount = useMemo(
+    () => [...selectedKeys].filter((key) => !selectedVisibleKeys.has(key)).length,
+    [selectedKeys, selectedVisibleKeys],
+  );
+  const selectedRootNodes = useMemo(() => {
+    const roots: LibraryNode[] = [];
+    const visit = (node: LibraryNode, parentSelected: boolean) => {
+      const selected = selectedKeys.has(node.key);
+      if (selected && !parentSelected && node.kind !== "collection") roots.push(node);
+      for (const child of node.children) visit(child, parentSelected || selected);
+    };
+    for (const child of libraryTree.children) visit(child, false);
+    return roots;
+  }, [libraryTree, selectedKeys]);
+  const bulkDeleteInfo = useMemo(() => {
+    if (!bulkDelete) return null;
+    const roots = bulkDelete.keys
+      .map((key) => libraryNodeByKey.get(key) ?? null)
+      .filter((node): node is LibraryNode => node !== null && node.kind !== "collection");
+    const affected = new Set<string>();
+    for (const node of roots) {
+      for (const key of librarySubtreeKeys(node)) affected.add(key);
+    }
+    const documents: Doc[] = [];
+    const cards: Card[] = [];
+    let rootsWithChildren = 0;
+    for (const node of roots) {
+      if (node.children.length > 0) rootsWithChildren += 1;
+    }
+    for (const key of affected) {
+      const node = libraryNodeByKey.get(key);
+      if (!node) continue;
+      if (node.kind === "document") documents.push(node.doc);
+      else if (node.kind === "card") cards.push(node.card);
+    }
+    return { roots, documents, cards, rootsWithChildren };
+  }, [bulkDelete, libraryNodeByKey]);
 
-  const libraryEntries = useMemo(() => {
-    const searching = Boolean(query.trim());
-    const tree = searching ? filterLibraryTree(libraryTree, query) : libraryTree;
-    return flattenLibraryTree(tree, collapsed, searching);
-  }, [collapsed, libraryTree, query]);
+  const openBulkDelete = useCallback(() => {
+    if (selectedKeys.size === 0) return;
+    setBulkDelete({ keys: [...selectedKeys] });
+    setBulkDeleteError(null);
+  }, [selectedKeys]);
+
+  const performBulkDelete = useCallback(async () => {
+    if (!bulkDeleteInfo || bulkDeleting) return;
+    setBulkDeleting(true);
+    setBulkDeleteError(null);
+
+    const removedDocuments = new Set<string>();
+    const removedCards = new Set<string>();
+
+    try {
+      const [documentSaved, cardSaved] = await Promise.all([
+        flushPending(),
+        flushCardEditorRef.current(),
+      ]);
+      if (!documentSaved || !cardSaved) {
+        throw new Error("Save the open editor before deleting items.");
+      }
+
+      for (const document of bulkDeleteInfo.documents) {
+        try {
+          await deleteDocument(document.id);
+          removedDocuments.add(document.id);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) {
+            removedDocuments.add(document.id);
+            continue;
+          }
+          throw error;
+        }
+      }
+      const latestCards = bulkDeleteInfo.cards.length > 0 ? await listCards() : [];
+      const latestCardRevisions = new Map(
+        latestCards.map((card) => [card.id, card.revision]),
+      );
+      for (const card of bulkDeleteInfo.cards) {
+        try {
+          await deleteCard(
+            card.id,
+            latestCardRevisions.get(card.id) ?? card.revision,
+          );
+          removedCards.add(card.id);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) {
+            removedCards.add(card.id);
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      setServiceOnline(true);
+      setTreeNotice(
+        `Deleted ${removedDocuments.size} ${
+          removedDocuments.size === 1 ? "document" : "documents"
+        } and ${removedCards.size} ${removedCards.size === 1 ? "card" : "cards"}.`,
+      );
+      setBulkDelete(null);
+      setSelectedKeys(new Set());
+      setSelectionAnchor(null);
+    } catch (error) {
+      setServiceOnline(error instanceof ApiError);
+      const message = error instanceof Error ? error.message : "Could not delete the selected items.";
+      setBulkDeleteError(message);
+      setTreeNotice(message);
+      setBulkDelete(null);
+      setSelectedKeys(new Set());
+      setSelectionAnchor(null);
+    } finally {
+      const remainingDocs = docsRef.current.filter((document) => !removedDocuments.has(document.id));
+      const remainingCards = cards.filter((card) => !removedCards.has(card.id));
+      if (removedDocuments.size > 0) setDocs(remainingDocs);
+      if (removedCards.size > 0) setCards(remainingCards);
+      if (removedDocuments.has(activeIdRef.current)) {
+        const nextActive = remainingDocs[0]?.id ?? "";
+        setActiveId(nextActive);
+        if (!nextActive) setMode("write");
+      }
+      if (focusCardId && removedCards.has(focusCardId)) setFocusCardId(null);
+      setExternalDoc((previous) =>
+        previous && (removedDocuments.has(previous.id) || removedCards.has(previous.id))
+          ? null
+          : previous,
+      );
+      if (
+        (mode === "review" || mode === "cards") &&
+        (removedDocuments.has(activeIdRef.current) || removedCards.size > 0)
+      ) {
+        leaveReview();
+      }
+      if (removedDocuments.has(activeIdRef.current)) {
+        setActiveId(remainingDocs[0]?.id ?? "");
+      }
+      if (removedCards.size > 0 && focusCardId && removedCards.has(focusCardId)) {
+        setFocusCardId(null);
+        if (mode === "cards") setMode("write");
+      }
+      setBulkDeleting(false);
+      void refreshCardCount();
+      void refreshReviewCount();
+    }
+  }, [
+    bulkDeleteInfo,
+    bulkDeleting,
+    cards,
+    focusCardId,
+    flushCardEditorRef,
+    flushPending,
+    leaveReview,
+    mode,
+    refreshCardCount,
+    refreshReviewCount,
+  ]);
+
+  const moveSelectedTo = useCallback(
+    async (target: LibraryNode, rootKeys?: string[]) => {
+      const roots = (rootKeys ?? selectedRootNodes.map((node) => node.key))
+        .map((key) => libraryNodeByKey.get(key) ?? null)
+        .filter((node): node is LibraryNode => node !== null && node.kind !== "collection");
+      if (roots.length === 0) return;
+      const affected = new Set<string>();
+      for (const node of roots) {
+        for (const key of librarySubtreeKeys(node)) affected.add(key);
+      }
+      if (target.kind !== "collection" && affected.has(target.key)) {
+        setTreeNotice("An item cannot be moved into its own branch.");
+        return;
+      }
+      const parentId = target.kind === "collection" ? COLLECTION_ROOT_ID : target.id;
+      const [documentSaved, cardSaved] = await Promise.all([
+        flushPending(),
+        flushCardEditorRef.current(),
+      ]);
+      if (!documentSaved || !cardSaved) {
+        setTreeNotice("Save the open editor before moving items.");
+        return;
+      }
+
+      const freshDocs = new Map<string, Doc>();
+      const freshCards = new Map<string, Card>();
+      try {
+        await Promise.all(
+          roots
+            .filter((node): node is Extract<LibraryNode, { kind: "document" }> => node.kind === "document")
+            .map(async (node) => {
+              freshDocs.set(node.doc.id, await getDocument(node.doc.id));
+            }),
+        );
+        if (roots.some((node) => node.kind === "card")) {
+          for (const card of await listCards()) freshCards.set(card.id, card);
+        }
+      } catch (error) {
+        setTreeNotice(
+          error instanceof Error ? error.message : "Could not refresh the selected items.",
+        );
+        return;
+      }
+
+      const updatedDocs = new Map<string, Doc>();
+      const updatedCards = new Map<string, Card>();
+      let errorMessage: string | null = null;
+
+      for (const node of roots) {
+        try {
+          if (node.kind === "document") {
+            const updated = await updateDocument(node.doc.id, {
+              parentId,
+              baseRevision: freshDocs.get(node.doc.id)?.revision ?? node.doc.revision,
+            });
+            updatedDocs.set(updated.id, updated);
+          } else if (node.kind === "card") {
+            const updated = await updateCard(node.card.id, {
+              parentId,
+              baseRevision: freshCards.get(node.card.id)?.revision ?? node.card.revision,
+            });
+            updatedCards.set(updated.id, updated);
+          }
+        } catch (error) {
+          errorMessage =
+            error instanceof Error ? error.message : "Could not move the selected items.";
+          break;
+        }
+      }
+
+      if (updatedDocs.size > 0) {
+        setDocs((previous) =>
+          previous.map((document) => updatedDocs.get(document.id) ?? document),
+        );
+      }
+      if (updatedCards.size > 0) {
+        setCards((previous) =>
+          previous.map((card) => updatedCards.get(card.id) ?? card),
+        );
+      }
+
+      if (errorMessage) {
+        setServiceOnline(true);
+        setTreeNotice(errorMessage);
+        void refreshCardCount();
+        return;
+      }
+
+      setServiceOnline(true);
+      setSelectedKeys(new Set());
+      setSelectionAnchor(null);
+      if (target.kind !== "collection") expandDocumentPath(target.id);
+      if (target.kind === "collection") {
+        setTreeNotice(
+          `Moved ${roots.length} ${
+            roots.length === 1 ? "item" : "items"
+          } to the collection root.`,
+        );
+      } else {
+        const destination = (
+          target.kind === "document"
+            ? documentTitle(target.doc, "Untitled")
+            : target.card.question
+        ).replace(/[.!?]+$/, "");
+        setTreeNotice(
+          `Moved ${roots.length} ${
+            roots.length === 1 ? "item" : "items"
+          } under “${destination}”.`,
+        );
+      }
+      void refreshCardCount();
+    },
+    [
+      expandDocumentPath,
+      flushCardEditorRef,
+      flushPending,
+      libraryNodeByKey,
+      refreshCardCount,
+      selectedRootNodes,
+    ],
+  );
+
+  const handleLibraryDragStart = useCallback(
+    (event: ReactDragEvent<HTMLDivElement>, node: LibraryNode) => {
+      if (node.kind === "collection") {
+        event.preventDefault();
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(".doc-caret, .doc-options, .collection-rename")
+      ) {
+        event.preventDefault();
+        return;
+      }
+      const roots = selectedKeys.has(node.key) ? selectedRootNodes : [node];
+      if (roots.length === 0) return;
+      const keys = roots.map((root) => root.key);
+      draggingKeysRef.current = keys;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", node.key);
+    },
+    [selectedKeys, selectedRootNodes],
+  );
+
+  const handleLibraryDragOver = useCallback(
+    (event: ReactDragEvent<HTMLDivElement>, target: LibraryNode) => {
+      const keys = draggingKeysRef.current;
+      if (keys.length === 0) return;
+      const valid = keys.every((key) => {
+        const root = libraryNodeByKey.get(key);
+        return root ? !librarySubtreeKeys(root).has(target.key) : false;
+      });
+      if (!valid) {
+        event.dataTransfer.dropEffect = "none";
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropTargetKey(target.key);
+    },
+    [libraryNodeByKey],
+  );
+
+  const handleLibraryDrop = useCallback(
+    (event: ReactDragEvent<HTMLDivElement>, target: LibraryNode) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropTargetKey(null);
+      const keys = draggingKeysRef.current;
+      draggingKeysRef.current = [];
+      if (keys.length === 0) return;
+      void moveSelectedTo(target, keys);
+    },
+    [moveSelectedTo],
+  );
+
+  const handleLibraryDragEnd = useCallback(() => {
+    draggingKeysRef.current = [];
+    setDropTargetKey(null);
+  }, []);
+
+  const openCollectionRename = useCallback(() => {
+    setCollectionDraft(collectionName);
+    setCollectionRenameError(null);
+    setCollectionRenameOpen(true);
+  }, [collectionName]);
+
+  const saveCollectionRename = useCallback(async () => {
+    const name = collectionDraft.trim();
+    if (!name) {
+      setCollectionRenameError("A collection name is required.");
+      return;
+    }
+    setCollectionRenaming(true);
+    setCollectionRenameError(null);
+    try {
+      const collection = await renameCollection(name, collectionRevision ?? undefined);
+      setCollectionName(collection.name);
+      setCollectionRevision(collection.revision);
+      setCollectionRenameOpen(false);
+      setTreeNotice(`Collection renamed to “${collection.name}”.`);
+      setServiceOnline(true);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        const current = (error.payload as { current?: { name?: unknown; revision?: unknown } })
+          .current;
+        if (typeof current?.name === "string" && typeof current.revision === "string") {
+          setCollectionName(current.name);
+          setCollectionRevision(current.revision);
+        }
+      }
+      setCollectionRenameError(
+        error instanceof Error ? error.message : "Could not rename the collection.",
+      );
+    } finally {
+      setCollectionRenaming(false);
+    }
+  }, [collectionDraft, collectionRevision]);
 
   const openModelSettings = useCallback(() => {
     setModelForm((current) => ({
@@ -2935,10 +3367,8 @@ export default function App() {
           : mode === "review"
             ? reviewDoc
             : activeDoc;
-      const validParent = (id: string | undefined) =>
-        id && docs.some((item) => item.id === id) ? id : null;
       const parentId = card
-        ? (validParent(card.parentId) ?? validParent(card.sourceId))
+        ? card.id
         : docRow && doc
           ? doc.id
           : null;
@@ -2974,7 +3404,9 @@ export default function App() {
       const kind: DesktopContextKind = cardRow
         ? "library-card"
         : docRow
-          ? "library"
+          ? docRow.dataset.collectionRoot === "true"
+            ? "library-card"
+            : "library"
           : isEditor
             ? "editor"
             : isEditable
@@ -3009,7 +3441,11 @@ export default function App() {
               openNewCardUnder(parentId);
               break;
             case "delete":
-              if (doc) setDeleteTarget(doc);
+              if (doc) {
+                setDocMenu(null);
+                setBulkDelete({ keys: [`document:${doc.id}`] });
+                setBulkDeleteError(null);
+              }
               break;
             case "extract":
               if (doc && text) void extractTopic({ text, heading });
@@ -3174,12 +3610,6 @@ export default function App() {
         </header>
 
         <div className="panel-body">
-          <button type="button" className="new-doc" onClick={() => void createDoc()}>
-            <Icon name="plus" size={14} />
-            <span>New document</span>
-            <kbd>Ctrl N</kbd>
-          </button>
-
           <div className="search-box">
             <Icon name="search" size={13} />
             <input
@@ -3217,10 +3647,42 @@ export default function App() {
             <span className="eyebrow">Library</span>
             <span className="list-count">
               {query
-                ? `${libraryEntries.length} found`
+                ? `${selectableEntries.length} found`
                 : `${docs.length} docs · ${cards.length} cards`}
             </span>
           </div>
+
+          {selectedKeys.size > 0 && (
+            <div className="selection-bar" role="status">
+              <span>
+                {selectedKeys.size} selected
+                {selectedHiddenCount > 0
+                  ? ` (${selectedHiddenCount} hidden)`
+                  : ""}
+              </span>
+              <button type="button" className="selection-delete" onClick={openBulkDelete}>
+                <Icon name="trash" size={12} />
+                Delete
+              </button>
+              <button
+                type="button"
+                className="selection-clear"
+                onClick={clearLibrarySelection}
+                aria-label="Clear selection"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {treeNotice && (
+            <div className="tree-notice" role="status">
+              <span>{treeNotice}</span>
+              <button type="button" onClick={() => setTreeNotice(null)} aria-label="Dismiss">
+                <Icon name="x" size={11} />
+              </button>
+            </div>
+          )}
 
           <nav className="doc-list" aria-label="Library" onScroll={() => setDocMenu(null)}>
             {loading ? (
@@ -3240,94 +3702,208 @@ export default function App() {
                 )}
               </div>
             ) : (
-              libraryEntries.map((entry) => {
-                if (entry.kind === "card") {
-                  const label = entry.card.question;
+              <>
+                {libraryEntries.map((entry) => {
+                  if (entry.kind === "collection") {
+                    const isCollapsed = collapsed.has(entry.key);
+                    const isDropTarget = dropTargetKey === entry.key;
+                    return (
+                      <div
+                        className={`doc-row is-collection${isDropTarget ? " is-drop-target" : ""}`}
+                        key={entry.key}
+                        data-collection-root="true"
+                        onDragOver={(event) => handleLibraryDragOver(event, entry)}
+                        onDragLeave={() => setDropTargetKey(null)}
+                        onDrop={(event) => handleLibraryDrop(event, entry)}
+                      >
+                        <span className="doc-caret-slot">
+                          {entry.children.length > 0 ? (
+                            <button
+                              type="button"
+                              className={`doc-caret ${isCollapsed ? "" : "is-open"}`}
+                              onClick={() => toggleCollapsed(entry.key)}
+                              aria-label={`${isCollapsed ? "Expand" : "Collapse"} collection`}
+                              aria-expanded={!isCollapsed}
+                              title={isCollapsed ? "Expand collection" : "Collapse collection"}
+                            >
+                              <Icon name="chevronRight" size={11} />
+                            </button>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          className="doc-item is-collection"
+                          onClick={() => {
+                            if (entry.children.length > 0) {
+                              toggleCollapsed(entry.key);
+                            }
+                          }}
+                          title={entry.name}
+                        >
+                          <span className="collection-mark" aria-hidden="true">
+                            <Icon name="folder" size={13} />
+                          </span>
+                          <span className="doc-copy">
+                            <span className="doc-name">{entry.name}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="doc-options collection-rename"
+                          onClick={openCollectionRename}
+                          aria-label="Rename collection"
+                          title="Rename collection"
+                        >
+                          <Icon name="pencil" size={13} />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  if (entry.kind === "card") {
+                    const label = entry.card.question;
+                    const hasChildren = entry.children.length > 0;
+                    const isCollapsed = collapsed.has(entry.card.id);
+                    const isSelected = selectedKeys.has(entry.key);
+                    const isDropTarget = dropTargetKey === entry.key;
+                    return (
+                      <div
+                        className={`doc-row is-card${isSelected ? " is-selected" : ""}${
+                          isDropTarget ? " is-drop-target" : ""
+                        }`}
+                        key={entry.key}
+                        data-card-id={entry.card.id}
+                        draggable
+                        onDragStart={(event) => handleLibraryDragStart(event, entry)}
+                        onDragOver={(event) => handleLibraryDragOver(event, entry)}
+                        onDragLeave={() => setDropTargetKey(null)}
+                        onDrop={(event) => handleLibraryDrop(event, entry)}
+                        onDragEnd={handleLibraryDragEnd}
+                      >
+                        <span
+                          className="doc-caret-slot"
+                          style={{ marginLeft: `${libraryIndent(entry.depth)}px` }}
+                        >
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              className={`doc-caret ${isCollapsed ? "" : "is-open"}`}
+                              onClick={() => toggleCollapsed(entry.card.id)}
+                              aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${label}`}
+                              aria-expanded={!isCollapsed}
+                              title={isCollapsed ? "Expand branch" : "Collapse branch"}
+                            >
+                              <Icon name="chevronRight" size={11} />
+                            </button>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          className={`doc-item is-card ${
+                            mode === "cards" && focusCardId === entry.card.id
+                              ? "is-active"
+                              : ""
+                          } ${isSelected ? "is-selected" : ""}`}
+                          onClick={(event) => handleLibraryItemClick(event, entry)}
+                          title={label}
+                          data-depth={entry.depth}
+                          aria-selected={isSelected}
+                        >
+                          <span className="card-mark" aria-hidden="true">Q</span>
+                          <span className="doc-copy">
+                            <span className="doc-name">{label}</span>
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  const { doc } = entry;
+                  const label = documentTitle(doc, "Untitled");
+                  const hasChildren = entry.children.length > 0;
+                  const isCollapsed = collapsed.has(doc.id);
+                  const isSelected = selectedKeys.has(entry.key);
+                  const isDropTarget = dropTargetKey === entry.key;
                   return (
                     <div
-                      className="doc-row is-card"
+                      className={`doc-row${isSelected ? " is-selected" : ""}${
+                        isDropTarget ? " is-drop-target" : ""
+                      }`}
                       key={entry.key}
-                      data-card-id={entry.card.id}
+                      data-doc-id={doc.id}
+                      draggable
+                      onDragStart={(event) => handleLibraryDragStart(event, entry)}
+                      onDragOver={(event) => handleLibraryDragOver(event, entry)}
+                      onDragLeave={() => setDropTargetKey(null)}
+                      onDrop={(event) => handleLibraryDrop(event, entry)}
+                      onDragEnd={handleLibraryDragEnd}
                     >
                       <span
                         className="doc-caret-slot"
-                        style={{ marginLeft: `${entry.depth * 14}px` }}
-                        aria-hidden="true"
-                      />
+                        style={{ marginLeft: `${libraryIndent(entry.depth)}px` }}
+                      >
+                        {hasChildren ? (
+                          <button
+                            type="button"
+                            className={`doc-caret ${isCollapsed ? "" : "is-open"}`}
+                            onClick={() => toggleCollapsed(doc.id)}
+                            aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${label}`}
+                            aria-expanded={!isCollapsed}
+                            title={isCollapsed ? "Expand branch" : "Collapse branch"}
+                          >
+                            <Icon name="chevronRight" size={11} />
+                          </button>
+                        ) : null}
+                      </span>
                       <button
                         type="button"
-                        className={`doc-item is-card ${
-                          mode === "cards" && focusCardId === entry.card.id
-                            ? "is-active"
-                            : ""
-                        }`}
-                        onClick={() => openCardEditor(entry.card.id)}
-                        title={label}
+                        className={`doc-item ${doc.id === activeId ? "is-active" : ""} ${
+                          entry.depth > 1 ? "is-child" : ""
+                        } ${isSelected ? "is-selected" : ""}`}
+                        onClick={(event) => handleLibraryItemClick(event, entry)}
+                        aria-current={doc.id === activeId ? "page" : undefined}
+                        aria-selected={isSelected}
                         data-depth={entry.depth}
+                        title={label}
                       >
-                        <span className="card-mark" aria-hidden="true">Q</span>
+                        <span className={`kind-dot kind-${doc.kind.toLowerCase()}`} />
                         <span className="doc-copy">
                           <span className="doc-name">{label}</span>
                         </span>
                       </button>
+                      <button
+                        type="button"
+                        className="doc-options"
+                        onClick={(event) => openDocMenu(event, doc)}
+                        aria-label={`Options for ${label}`}
+                        aria-haspopup="menu"
+                        aria-expanded={docMenu?.id === doc.id}
+                        title="Document options"
+                      >
+                        <Icon name="more" size={13} />
+                      </button>
                     </div>
                   );
-                }
-
-                const { doc } = entry;
-                const label = documentTitle(doc, "Untitled");
-                const hasChildren = entry.children.length > 0;
-                const isCollapsed = collapsed.has(doc.id);
-                return (
-                  <div className="doc-row" key={entry.key} data-doc-id={doc.id}>
-                    <span
-                      className="doc-caret-slot"
-                      style={{ marginLeft: `${entry.depth * 14}px` }}
-                    >
-                      {hasChildren ? (
-                        <button
-                          type="button"
-                          className={`doc-caret ${isCollapsed ? "" : "is-open"}`}
-                          onClick={() => toggleCollapsed(doc.id)}
-                          aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${label}`}
-                          aria-expanded={!isCollapsed}
-                          title={isCollapsed ? "Expand branch" : "Collapse branch"}
-                        >
-                          <Icon name="chevronRight" size={11} />
-                        </button>
-                      ) : null}
-                    </span>
-                    <button
-                      type="button"
-                      className={`doc-item ${doc.id === activeId ? "is-active" : ""} ${
-                        entry.depth > 0 ? "is-child" : ""
-                      }`}
-                      onClick={() => {
-                        selectDocument(doc);
-                      }}
-                      aria-current={doc.id === activeId ? "page" : undefined}
-                      data-depth={entry.depth}
-                      title={label}
-                    >
-                      <span className={`kind-dot kind-${doc.kind.toLowerCase()}`} />
-                      <span className="doc-copy">
-                        <span className="doc-name">{label}</span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="doc-options"
-                      onClick={(event) => openDocMenu(event, doc)}
-                      aria-label={`Options for ${label}`}
-                      aria-haspopup="menu"
-                      aria-expanded={docMenu?.id === doc.id}
-                      title="Document options"
-                    >
-                      <Icon name="more" size={13} />
+                })}
+                {!query && docs.length === 0 && cards.length === 0 && (
+                  <div className="list-empty">
+                    <Icon name="file" size={17} />
+                    <p>This collection is empty.</p>
+                    <button type="button" onClick={() => void createDoc()}>
+                      Create a document
                     </button>
                   </div>
-                );
-              })
+                )}
+                {query && selectableEntries.length === 0 && (
+                  <div className="list-empty">
+                    <Icon name="search" size={17} />
+                    <p>No items match “{query}”.</p>
+                    <button type="button" onClick={() => setQuery("")}>
+                      Clear search
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </nav>
         </div>
@@ -3412,24 +3988,12 @@ export default function App() {
                     </button>
                   )}
                   <div className="crumbs">
-                    <span>{cardView === "edit" ? "Cards · Edit" : "Cards · Library"}</span>
+                    <span>Card</span>
                   </div>
                 </div>
                 <div className="stage-top-right">
-                  {cardView === "edit" && (
-                    <button
-                      type="button"
-                      className="review-open"
-                      onClick={() => openCardLibrary()}
-                      disabled={cardBusy}
-                      title="Back to the card library."
-                    >
-                      <Icon name="file" size={13} />
-                      <span>All cards</span>
-                    </button>
-                  )}
                   <button type="button" className="review-exit" onClick={exitCards}>
-                    Exit cards
+                    Exit card
                   </button>
                   {!panels.right && (
                     <button
@@ -3447,39 +4011,24 @@ export default function App() {
             </header>
 
             <div className="stage-body card-stage">
-              <CardLibrary
-                key={
-                  cardView === "edit"
-                    ? `card-edit-${focusCardId ?? ""}`
-                    : "card-library"
-                }
-                directEdit={cardView === "edit"}
-                onExitEdit={() => openCardLibrary()}
+              <CardEditor
+                key={`card-editor-${focusCardId ?? "new"}`}
+                onExitEdit={exitCards}
                 onRegisterFlush={handleRegisterCardEditorFlush}
-                onChanged={handleCardLibraryChanged}
-                onOpenSource={openCardSource}
-                sourceAvailable={cardSourceAvailable}
+                onChanged={handleCardChanged}
                 newCardParentId={newCardParent}
                 onNewCardOpened={handleNewCardOpened}
                 focusCardId={focusCardId}
+                onRequestDelete={requestCardDelete}
               />
             </div>
 
-            {cardView === "library" ? (
-              <footer className="stage-foot review-foot">
-                <span className="stage-foot-left">
-                  Card library · FSRS-7 · 90% retention
-                </span>
-                <span className="stage-foot-hint">Cards use FSRS-7; topics use fixed intervals</span>
-              </footer>
-            ) : (
-              <footer className="stage-foot review-foot">
-                <span className="stage-foot-left">Card · FSRS-7 · 90% retention</span>
-                <span className="stage-foot-hint">
-                  Editing text does not change the review schedule
-                </span>
-              </footer>
-            )}
+            <footer className="stage-foot review-foot">
+              <span className="stage-foot-left">Card · FSRS-7 · 90% retention</span>
+              <span className="stage-foot-hint">
+                Editing text does not change the review schedule
+              </span>
+            </footer>
           </>
         ) : mode === "review" ? (
           <>
@@ -3616,21 +4165,6 @@ export default function App() {
                           ? `From ${cardItem.card.sourceLabel}`
                           : "Manual card"}
                       </span>
-                      {cardItem.card.sourceId && (
-                        <button
-                          type="button"
-                          className="card-review-source-open"
-                          onClick={() => openCardSource(cardItem.card.sourceId as string)}
-                          disabled={!cardSourceAvailable(cardItem.card.sourceId)}
-                          title={
-                            cardSourceAvailable(cardItem.card.sourceId)
-                              ? "Open the source document"
-                              : "The source document is no longer in the library"
-                          }
-                        >
-                          Open source
-                        </button>
-                      )}
                     </div>
                     <div className="card-review-question">
                       <ReviewCardField
@@ -4345,6 +4879,83 @@ export default function App() {
         </div>
       )}
 
+      {collectionRenameOpen && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !collectionRenaming) {
+              setCollectionRenameOpen(false);
+              setCollectionRenameError(null);
+            }
+          }}
+        >
+          <div
+            className="delete-dialog collection-rename-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="collection-rename-title"
+          >
+            <div className="delete-dialog-head">
+              <span className="delete-dialog-icon collection-rename-icon">
+                <Icon name="folder" size={16} />
+              </span>
+              <div>
+                <h2 id="collection-rename-title">Rename collection</h2>
+                <p className="delete-dialog-name">
+                  The name is stored in <code>index.md</code>.
+                </p>
+              </div>
+            </div>
+            <label className="collection-name-field">
+              <span>Collection name</span>
+              <input
+                value={collectionDraft}
+                onChange={(event) => setCollectionDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void saveCollectionRename();
+                  }
+                  if (event.key === "Escape") {
+                    setCollectionRenameOpen(false);
+                    setCollectionRenameError(null);
+                  }
+                }}
+                maxLength={120}
+                autoFocus
+                aria-label="Collection name"
+              />
+            </label>
+            {collectionRenameError && (
+              <p className="delete-dialog-error" role="alert">
+                {collectionRenameError}
+              </p>
+            )}
+            <div className="delete-dialog-actions">
+              <button
+                type="button"
+                className="dialog-cancel"
+                onClick={() => {
+                  setCollectionRenameOpen(false);
+                  setCollectionRenameError(null);
+                }}
+                disabled={collectionRenaming}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dialog-save"
+                onClick={() => void saveCollectionRename()}
+                disabled={collectionRenaming || !collectionDraft.trim()}
+              >
+                {collectionRenaming ? "Saving…" : "Save name"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {docMenu && menuDoc && (
         <div
           className="doc-menu"
@@ -4359,8 +4970,8 @@ export default function App() {
             role="menuitem"
             onClick={() => {
               setDocMenu(null);
-              setDeleteError(null);
-              setDeleteTarget(menuDoc);
+              setBulkDelete({ keys: [`document:${menuDoc.id}`] });
+              setBulkDeleteError(null);
             }}
           >
             <Icon name="trash" size={13} />
@@ -4369,13 +4980,13 @@ export default function App() {
         </div>
       )}
 
-      {deleteTarget && (
+      {bulkDeleteInfo && (
         <div
           className="dialog-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !deleting) {
-              setDeleteTarget(null);
-              setDeleteError(null);
+            if (event.target === event.currentTarget && !bulkDeleting) {
+              setBulkDelete(null);
+              setBulkDeleteError(null);
             }
           }}
         >
@@ -4383,33 +4994,47 @@ export default function App() {
             className="delete-dialog"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="delete-dialog-title"
-            aria-describedby="delete-dialog-description"
+            aria-labelledby="bulk-delete-title"
+            aria-describedby="bulk-delete-description"
           >
             <div className="delete-dialog-head">
               <span className="delete-dialog-icon">
                 <Icon name="trash" size={16} />
               </span>
               <div>
-                <h2 id="delete-dialog-title">Delete document?</h2>
+                <h2 id="bulk-delete-title">
+                  {bulkDeleteInfo.roots.length === 1
+                    ? "Delete this item?"
+                    : "Delete selected items?"}
+                </h2>
                 <p className="delete-dialog-name">
-                  {documentTitle(deleteTarget, "Untitled")}
+                  {bulkDeleteInfo.roots.length === 1
+                    ? bulkDeleteInfo.roots[0].kind === "document"
+                      ? documentTitle(bulkDeleteInfo.roots[0].doc, "Untitled")
+                      : bulkDeleteInfo.roots[0].kind === "card"
+                        ? bulkDeleteInfo.roots[0].card.question
+                        : "Selected branch"
+                    : `${bulkDeleteInfo.roots.length} selected branches`}
                 </p>
               </div>
             </div>
-            <p className="delete-dialog-description" id="delete-dialog-description">
-              This removes the Markdown file from disk. This cannot be undone.
+            <p className="delete-dialog-description" id="bulk-delete-description">
+              This removes {bulkDeleteInfo.documents.length}{" "}
+              {bulkDeleteInfo.documents.length === 1 ? "document" : "documents"} and{" "}
+              {bulkDeleteInfo.cards.length}{" "}
+              {bulkDeleteInfo.cards.length === 1 ? "card" : "cards"} from this collection.
+              This cannot be undone.
             </p>
-            {deleteChildCount > 0 && (
+            {bulkDeleteInfo.rootsWithChildren > 0 && (
               <p className="delete-dialog-note">
-                {deleteChildCount === 1
-                  ? "Its extract will remain in the library as a top-level document."
-                  : `Its ${deleteChildCount} extracts will remain in the library as top-level documents.`}
+                {bulkDeleteInfo.rootsWithChildren === 1
+                  ? "One selected item has children; all of its descendants are included."
+                  : `${bulkDeleteInfo.rootsWithChildren} selected branches have children; all of their descendants are included.`}
               </p>
             )}
-            {deleteError && (
+            {bulkDeleteError && (
               <p className="delete-dialog-error" role="alert">
-                {deleteError}
+                {bulkDeleteError}
               </p>
             )}
             <div className="delete-dialog-actions">
@@ -4417,10 +5042,10 @@ export default function App() {
                 type="button"
                 className="dialog-cancel"
                 onClick={() => {
-                  setDeleteTarget(null);
-                  setDeleteError(null);
+                  setBulkDelete(null);
+                  setBulkDeleteError(null);
                 }}
-                disabled={deleting}
+                disabled={bulkDeleting}
                 autoFocus
               >
                 Cancel
@@ -4428,10 +5053,14 @@ export default function App() {
               <button
                 type="button"
                 className="dialog-delete"
-                onClick={() => void performDelete()}
-                disabled={deleting}
+                onClick={() => void performBulkDelete()}
+                disabled={bulkDeleting}
               >
-                {deleting ? "Deleting…" : "Delete"}
+                {bulkDeleting
+                  ? "Deleting…"
+                  : bulkDeleteInfo.roots.length === 1
+                    ? "Delete item"
+                    : "Delete all"}
               </button>
             </div>
           </div>
@@ -4512,13 +5141,6 @@ export default function App() {
             disabled={undoingCardDraft}
           >
             {undoingCardDraft ? "Undoing…" : "Undo"}
-          </button>
-          <button
-            type="button"
-            className="card-toast-link"
-            onClick={() => openCardLibrary()}
-          >
-            Cards
           </button>
           <button
             type="button"

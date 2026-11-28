@@ -25,7 +25,13 @@ export interface UpdateDocumentInput {
   title?: string;
   kind?: DocKind;
   content?: string;
+  parentId?: string | null;
   baseRevision?: string;
+}
+
+export interface CollectionInfo {
+  name: string;
+  revision: string;
 }
 
 interface ErrorPayload {
@@ -72,6 +78,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export async function listDocuments(): Promise<Doc[]> {
   const payload = await request<{ documents: Doc[] }>("/api/documents");
   return payload.documents;
+}
+
+export async function getCollection(): Promise<CollectionInfo> {
+  const payload = await request<{ collection: CollectionInfo }>("/api/collection");
+  return payload.collection;
+}
+
+export async function renameCollection(
+  name: string,
+  baseRevision?: string,
+): Promise<CollectionInfo> {
+  const payload = await request<{ collection: CollectionInfo }>("/api/collection", {
+    method: "PATCH",
+    body: JSON.stringify({ name, ...(baseRevision ? { baseRevision } : {}) }),
+  });
+  return payload.collection;
 }
 
 export async function getDocument(id: string): Promise<Doc> {
@@ -163,6 +185,7 @@ export async function createCard(input: CreateCardInput): Promise<CreateCardResu
 export interface UpdateCardInput {
   question?: string;
   answer?: string;
+  parentId?: string | null;
   baseRevision: string;
 }
 

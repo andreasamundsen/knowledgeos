@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Card } from "./cards";
 import type { Doc } from "./data";
 import {
+  buildCollectionTree,
   buildLibraryTree,
   documentAncestorIds,
   filterLibraryTree,
@@ -31,34 +32,36 @@ function doc(id: string, content: string, options: { parentId?: string; sourceId
   };
 }
 
-function card(id: string, question: string, options: { parentId?: string; sourceId?: string } = {}): Card {
+function card(
+  id: string,
+  question: string,
+  options: { parentId?: string; sourceLabel?: string } = {},
+): Card {
   return {
     id,
     question,
     answer: "Answer",
     ...(options.parentId ? { parentId: options.parentId } : {}),
-    ...(options.sourceId
-      ? {
-          sourceId: options.sourceId,
-          sourceLabel: "Source",
-          sourceRevision: "rev",
-          sourceQuote: question,
-        }
-      : {}),
+    ...(options.sourceLabel ? { sourceLabel: options.sourceLabel } : {}),
     createdAt: "2026-01-01T00:00:00.000Z",
     revision: "revision",
   };
 }
 
 describe("buildLibraryTree", () => {
-  it("keeps old extraction nesting and files source-backed cards under their source", () => {
+  it("keeps old extraction nesting and files source-backed cards through parentId", () => {
     const tree = buildLibraryTree(
       [
         doc("parent", "A source document."),
         doc("child", "An extract.", { sourceId: "parent" }),
         doc("other", "An unrelated note."),
       ],
-      [card("card-source", "What is the source?", { sourceId: "parent" })],
+      [
+        card("card-source", "What is the source?", {
+          parentId: "parent",
+          sourceLabel: "A source",
+        }),
+      ],
     );
 
     expect(tree.map((node) => [node.kind, node.id])).toEqual([
@@ -81,7 +84,7 @@ describe("buildLibraryTree", () => {
         doc("target", "Target."),
         doc("child", "Child.", { sourceId: "source", parentId: "target" }),
       ],
-      [card("card-child", "Where is this card?", { sourceId: "source", parentId: "target" })],
+      [card("card-child", "Where is this card?", { parentId: "target", sourceLabel: "Source" })],
     );
 
     expect(tree.map((node) => node.id)).toEqual(["source", "target"]);
@@ -120,6 +123,62 @@ describe("buildLibraryTree", () => {
       "a",
       "b",
     ]);
+  });
+
+  it("allows documents and cards to contain each other", () => {
+    const tree = buildLibraryTree(
+      [
+        doc("root", "Root."),
+        doc("under-card", "A document under a card.", { parentId: "card" }),
+      ],
+      [
+        card("card", "A card under a document?", { parentId: "root" }),
+        card("nested-card", "A card under a card?", { parentId: "card" }),
+      ],
+    );
+
+    const root = tree[0];
+    expect(root.children.map((node) => [node.kind, node.id])).toEqual([
+      ["card", "card"],
+    ]);
+    expect(root.children[0].children.map((node) => [node.kind, node.id])).toEqual([
+      ["document", "under-card"],
+      ["card", "nested-card"],
+    ]);
+  });
+});
+
+describe("buildCollectionTree", () => {
+  it("wraps the roots in a named collection node", () => {
+    const tree = buildCollectionTree(
+      [doc("root", "Root."), doc("child", "Child.", { parentId: "root" })],
+      [card("card", "A root card?")],
+      "My collection",
+    );
+
+    expect(tree).toMatchObject({
+      kind: "collection",
+      id: "collection",
+      name: "My collection",
+      depth: 0,
+    });
+    expect(tree.children.map((node) => node.id)).toEqual(["root", "card"]);
+    expect(tree.children[0].depth).toBe(1);
+    expect(tree.children[0].children[0].depth).toBe(2);
+  });
+
+  it("falls back to a readable collection name", () => {
+    const tree = buildCollectionTree([], [], "   ");
+    expect(tree.name).toBe("Untitled collection");
+  });
+
+  it("keeps a document under a card addressable through its card ancestor", () => {
+    const docs = [
+      doc("root", "Root."),
+      doc("under-card", "Document.", { parentId: "card" }),
+    ];
+    const cards = [card("card", "Card?", { parentId: "root" })];
+    expect(documentAncestorIds(docs, "under-card", cards)).toEqual(["root", "card"]);
   });
 });
 

@@ -23,10 +23,7 @@ function card(id: string): Card {
     id,
     question: `Question ${id}?`,
     answer: "Answer.",
-    sourceId: "doc_source",
     sourceLabel: "Source",
-    sourceRevision: "rev_1",
-    sourceQuote: "A passage.",
     createdAt: "2026-11-27T00:00:00.000Z",
     revision: `rev_${id}`,
   };

@@ -725,12 +725,11 @@ export async function executeAgentTool(
             action: "cards",
             batchId: result.batch.id,
             count: result.cards.length,
-            sourceId: result.source.id,
             cards: result.cards.map((card) => ({
               id: card.id,
               question: card.question,
             })),
-            note: "Cards were saved to the separate card review queue. The source document was not modified.",
+            note: "Cards were saved to the library's card sidecar. The source document was not modified.",
           }),
         };
       }

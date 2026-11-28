@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
-import { seedDocs, slugifyFile, markdownToPlain, documentLabel, titleFromSelection, type Doc, type DocKind, type DocSource } from "../src/data";
+import { seedDocs, slugifyFile, markdownToPlain, documentLabel, titleFromSelection, COLLECTION_ROOT_ID, type Doc, type DocKind, type DocSource } from "../src/data";
 
 const KINDS: DocKind[] = ["Note", "Proposition", "Source", "Guide", "Topic"];
 
@@ -37,6 +37,7 @@ export interface UpdateInput {
   title?: string;
   kind?: DocKind;
   content?: string;
+  parentId?: string | null;
   baseRevision?: string;
 }
 
@@ -62,6 +63,21 @@ export class ConflictError extends Error {
 export class ValidationError extends Error {
   status = 400;
 }
+
+export interface CollectionInfo {
+  name: string;
+  revision: string;
+}
+
+export class CollectionConflictError extends Error {
+  status = 409;
+
+  constructor(public current: CollectionInfo) {
+    super("Collection changed on disk");
+  }
+}
+
+const COLLECTION_NAME_LIMIT = 120;
 
 function hash(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
@@ -233,6 +249,68 @@ export class BundleStore {
     }
   }
 
+  async getCollection(): Promise<CollectionInfo> {
+    const indexPath = path.join(this.root, "index.md");
+    let raw: string;
+    try {
+      raw = await fs.readFile(indexPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      raw = INDEX_MD;
+    }
+    const parsed = matter(raw);
+    const name =
+      typeof parsed.data.title === "string" && parsed.data.title.trim()
+        ? parsed.data.title.trim()
+        : "Untitled collection";
+    return { name, revision: hash(raw) };
+  }
+
+  async renameCollection(input: {
+    name: unknown;
+    baseRevision?: unknown;
+  }): Promise<CollectionInfo> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    if (!name) throw new ValidationError("A collection name is required.");
+    if (name.length > COLLECTION_NAME_LIMIT) {
+      throw new ValidationError(
+        `Collection names are limited to ${COLLECTION_NAME_LIMIT} characters.`,
+      );
+    }
+
+    return this.enqueue(async () => {
+      const indexPath = path.join(this.root, "index.md");
+      let raw: string;
+      try {
+        raw = await fs.readFile(indexPath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        raw = INDEX_MD;
+      }
+      const revision = hash(raw);
+      if (
+        typeof input.baseRevision === "string" &&
+        input.baseRevision &&
+        input.baseRevision !== revision
+      ) {
+        throw new CollectionConflictError({
+          name: (() => {
+            const parsed = matter(raw);
+            return typeof parsed.data.title === "string" && parsed.data.title.trim()
+              ? parsed.data.title.trim()
+              : "Untitled collection";
+          })(),
+          revision,
+        });
+      }
+
+      const parsed = matter(raw);
+      parsed.data.title = name;
+      await atomicWrite(indexPath, matter.stringify(parsed.content, parsed.data));
+      return { name, revision: hash(await fs.readFile(indexPath, "utf8")) };
+    });
+  }
+
   private async seed(): Promise<void> {
     for (const seed of seedDocs) {
       const now = new Date().toISOString();
@@ -358,13 +436,15 @@ export class BundleStore {
         typeof input.parentId === "string" && input.parentId.trim()
           ? input.parentId.trim()
           : "";
+      const navigationParent =
+        parentId === COLLECTION_ROOT_ID ? "" : parentId;
       const now = new Date().toISOString();
       const fileName = await this.uniqueFileName(title);
       const frontmatter: Record<string, unknown> = {
         id: `doc_${crypto.randomUUID()}`,
         type: kind,
         ...(requestedTitle ? { title: requestedTitle } : {}),
-        ...(parentId ? { parentId } : {}),
+        ...(navigationParent ? { parentId: navigationParent } : {}),
         created: now,
         updated: now,
         status: "draft",
@@ -469,6 +549,17 @@ export class BundleStore {
         } else {
           delete frontmatter.title;
           delete frontmatter.titleManual;
+        }
+      }
+      if (input.parentId !== undefined) {
+        const requestedParent =
+          typeof input.parentId === "string" ? input.parentId.trim() : "";
+        const navigationParent =
+          requestedParent === COLLECTION_ROOT_ID ? "" : requestedParent;
+        if (navigationParent) {
+          frontmatter.parentId = navigationParent;
+        } else {
+          delete frontmatter.parentId;
         }
       }
       if (typeof frontmatter.status !== "string") frontmatter.status = "draft";

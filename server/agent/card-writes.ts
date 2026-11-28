@@ -72,7 +72,6 @@ export class AgentCardWrites {
     try {
       batch = await this.history.create({
         cardIds: cards.map((card) => card.id),
-        sourceId: source.id,
         label: `${cards.length} card${cards.length === 1 ? "" : "s"}`,
         createdAt: new Date().toISOString(),
       } satisfies Omit<CardBatch, "id">);

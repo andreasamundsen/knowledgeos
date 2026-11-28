@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import chokidar from "chokidar";
 import {
   BundleStore,
+  CollectionConflictError,
   ConflictError,
   NotFoundError,
   ValidationError,
@@ -17,7 +18,7 @@ import { runDocumentAgent } from "./agent/run";
 import { AgentWrites } from "./agent/writes";
 import { AgentCardWrites, validateCardSource } from "./agent/card-writes";
 import { CardDraftError, draftCards } from "./agent/card-drafts";
-import { documentTitle } from "../src/data";
+import { COLLECTION_ROOT_ID, documentTitle } from "../src/data";
 import { EditHistory } from "./edits";
 import { CardConflictError, CardStore } from "./cards";
 import { CardEditHistory } from "./card-edits";
@@ -100,6 +101,71 @@ function getIndex(docs: StoredDoc[]): LibraryIndex {
 function sendEvent(response: Response, event: string, data: unknown): void {
   if (response.writableEnded || response.destroyed) return;
   response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function cleanedParent(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const parentId = value.trim();
+  return parentId === COLLECTION_ROOT_ID ? "" : parentId;
+}
+
+async function itemExists(id: string): Promise<boolean> {
+  if (!id) return false;
+  const [document, card] = await Promise.all([store.get(id), cardStore.get(id)]);
+  return Boolean(document || card);
+}
+
+async function assertParentExists(parentId: string): Promise<void> {
+  if (!parentId) return;
+  if (!(await itemExists(parentId))) {
+    throw new ValidationError("The parent branch does not exist.");
+  }
+}
+
+async function assertNoNavigationCycle(itemId: string, parentId: string): Promise<void> {
+  if (!parentId) return;
+  const [documents, cards] = await Promise.all([store.list(), cardStore.list()]);
+  const knownIds = new Set<string>([
+    ...documents.map((document) => document.id),
+    ...cards.map((card) => card.id),
+  ]);
+  const parents = new Map<string, string | null>();
+
+  for (const document of documents) {
+    const explicit = document.parentId?.trim() ?? "";
+    const sourceId = document.source?.id?.trim() ?? "";
+    const parent =
+      explicit === COLLECTION_ROOT_ID
+        ? null
+        : explicit && knownIds.has(explicit)
+          ? explicit
+          : sourceId && knownIds.has(sourceId)
+            ? sourceId
+            : null;
+    parents.set(document.id, parent);
+  }
+  for (const card of cards) {
+    parents.set(
+      card.id,
+      card.parentId && knownIds.has(card.parentId) ? card.parentId : null,
+    );
+  }
+
+  const seen = new Set<string>();
+  let current: string | null = parentId;
+  while (current) {
+    if (current === itemId) {
+      throw new ValidationError("An item cannot be moved into its own branch.");
+    }
+    if (seen.has(current)) break;
+    seen.add(current);
+    current = parents.get(current) ?? null;
+  }
+}
+
+async function assertParentTarget(itemId: string, parentId: string): Promise<void> {
+  await assertParentExists(parentId);
+  await assertNoNavigationCycle(itemId, parentId);
 }
 
 const app = express();
@@ -320,6 +386,28 @@ app.get("/api/documents", async (_request: Request, response: Response, next: Ne
   }
 });
 
+app.get("/api/collection", async (_request: Request, response: Response, next: NextFunction) => {
+  try {
+    response.json({ collection: await store.getCollection() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/collection", async (request: Request, response: Response, next: NextFunction) => {
+  try {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const collection = await store.renameCollection({
+      name: body.name,
+      baseRevision: body.baseRevision,
+    });
+    broadcast();
+    response.json({ collection });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/search", async (request: Request, response: Response, next: NextFunction) => {
   try {
     const query = String(request.query.q ?? "").trim().slice(0, 500);
@@ -353,11 +441,15 @@ app.get("/api/documents/:id", async (request: Request, response: Response, next:
 app.post("/api/documents", async (request: Request, response: Response, next: NextFunction) => {
   try {
     const body = (request.body ?? {}) as Record<string, unknown>;
-    const parentId = typeof body.parentId === "string" ? body.parentId.trim() : "";
-    if (parentId) {
-      const parent = await store.get(parentId);
-      if (!parent) throw new ValidationError("The parent branch does not exist.");
+    if (
+      body.parentId !== undefined &&
+      body.parentId !== null &&
+      typeof body.parentId !== "string"
+    ) {
+      throw new ValidationError("Parent must be an item id or null.");
     }
+    const parentId = cleanedParent(body.parentId);
+    await assertParentExists(parentId);
     const document = await store.create({
       ...(body as CreateInput),
       parentId: parentId || null,
@@ -387,10 +479,18 @@ app.post(
 
 app.patch("/api/documents/:id", async (request: Request, response: Response, next: NextFunction) => {
   try {
-    const document = await store.update(
-      String(request.params.id),
-      (request.body ?? {}) as UpdateInput,
-    );
+    const id = String(request.params.id);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const input = { ...(body as UpdateInput) };
+    if (body.parentId !== undefined) {
+      if (body.parentId !== null && typeof body.parentId !== "string") {
+        throw new ValidationError("Parent must be an item id or null.");
+      }
+      const parentId = cleanedParent(body.parentId);
+      if (parentId) await assertParentTarget(id, parentId);
+      input.parentId = parentId || COLLECTION_ROOT_ID;
+    }
+    const document = await store.update(id, input);
     response.json({ document: publicDoc(document) });
     broadcast();
   } catch (error) {
@@ -497,13 +597,17 @@ app.post("/api/cards", async (request: Request, response: Response, next: NextFu
   const body = (request.body ?? {}) as Record<string, unknown>;
   const question = typeof body.question === "string" ? body.question : "";
   const answer = typeof body.answer === "string" ? body.answer : "";
-  const parentId = typeof body.parentId === "string" ? body.parentId.trim() : "";
 
   try {
-    if (parentId) {
-      const parent = await store.get(parentId);
-      if (!parent) throw new ValidationError("The parent branch does not exist.");
+    if (
+      body.parentId !== undefined &&
+      body.parentId !== null &&
+      typeof body.parentId !== "string"
+    ) {
+      throw new ValidationError("Parent must be an item id or null.");
     }
+    const parentId = cleanedParent(body.parentId);
+    await assertParentExists(parentId);
     const cards = await cardStore.createMany(
       null,
       [{ question, answer }],
@@ -513,7 +617,6 @@ app.post("/api/cards", async (request: Request, response: Response, next: NextFu
     try {
       batch = await cardEditHistory.create({
         cardIds: cards.map((card) => card.id),
-        sourceId: null,
         label: "1 card",
         createdAt: new Date().toISOString(),
       });
@@ -678,7 +781,12 @@ app.patch("/api/cards/:id", async (request: Request, response: Response, next: N
       });
       return;
     }
-    const input: { question?: string; answer?: string; baseRevision: string } = {
+    const input: {
+      question?: string;
+      answer?: string;
+      parentId?: string | null;
+      baseRevision: string;
+    } = {
       baseRevision: body.baseRevision,
     };
     if (body.question !== undefined) {
@@ -701,10 +809,26 @@ app.patch("/api/cards/:id", async (request: Request, response: Response, next: N
       }
       input.answer = body.answer;
     }
-    if (input.question === undefined && input.answer === undefined) {
+    if (body.parentId !== undefined) {
+      if (body.parentId !== null && typeof body.parentId !== "string") {
+        response.status(400).json({
+          error: "validation_error",
+          message: "Parent must be an item id or null.",
+        });
+        return;
+      }
+      const parentId = cleanedParent(body.parentId);
+      if (parentId) await assertParentTarget(id, parentId);
+      input.parentId = parentId || COLLECTION_ROOT_ID;
+    }
+    if (
+      input.question === undefined &&
+      input.answer === undefined &&
+      input.parentId === undefined
+    ) {
       response.status(400).json({
         error: "validation_error",
-        message: "Change the question or the answer.",
+        message: "Change the question, answer, or parent branch.",
       });
       return;
     }
@@ -1036,6 +1160,14 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
     return;
   }
   if (error instanceof ProjectConflictError) {
+    response.status(409).json({
+      error: "conflict",
+      message: error.message,
+      current: error.current,
+    });
+    return;
+  }
+  if (error instanceof CollectionConflictError) {
     response.status(409).json({
       error: "conflict",
       message: error.message,

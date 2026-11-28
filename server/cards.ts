@@ -8,6 +8,7 @@ import {
   type CardInput,
   type CardSource,
 } from "../src/cards";
+import { COLLECTION_ROOT_ID } from "../src/data";
 import { NotFoundError, ValidationError } from "./store";
 
 const MAX_QUESTION = CARD_LIMITS.question;
@@ -25,6 +26,7 @@ export class CardConflictError extends Error {
 export interface CardUpdateInput {
   question?: string;
   answer?: string;
+  parentId?: string | null;
   baseRevision: string;
 }
 
@@ -38,10 +40,7 @@ function hashCard(card: Omit<Card, "revision">): string {
       id: card.id,
       question: card.question,
       answer: card.answer,
-      sourceId: card.sourceId ?? "",
       sourceLabel: card.sourceLabel ?? "",
-      sourceRevision: card.sourceRevision ?? "",
-      sourceQuote: card.sourceQuote ?? "",
       parentId: card.parentId ?? "",
       createdAt: card.createdAt,
     }),
@@ -67,28 +66,27 @@ function parseCard(value: unknown): Card | null {
     return null;
   }
 
-  const sourceId = typeof item.sourceId === "string" ? item.sourceId : undefined;
-  const sourceLabel = typeof item.sourceLabel === "string" ? item.sourceLabel : undefined;
-  const sourceRevision =
-    typeof item.sourceRevision === "string" ? item.sourceRevision : undefined;
-  const sourceQuote = typeof item.sourceQuote === "string" ? item.sourceQuote : undefined;
-  const hasAnySource = Boolean(sourceId || sourceLabel || sourceRevision || sourceQuote);
-  if (hasAnySource && !(sourceId && sourceLabel && sourceRevision && sourceQuote)) {
-    return null;
-  }
-  const parentId =
+  const sourceLabel =
+    typeof item.sourceLabel === "string" && item.sourceLabel.trim()
+      ? item.sourceLabel.trim()
+      : undefined;
+  const explicitParentId =
     typeof item.parentId === "string" && item.parentId.trim()
       ? item.parentId.trim()
+      : undefined;
+  const legacySourceId =
+    !explicitParentId && typeof item.sourceId === "string" && item.sourceId.trim()
+      ? item.sourceId.trim()
       : undefined;
 
   return {
     id: item.id as string,
     question: item.question as string,
     answer: item.answer as string,
-    ...(hasAnySource
-      ? { sourceId, sourceLabel, sourceRevision, sourceQuote }
+    ...(sourceLabel ? { sourceLabel } : {}),
+    ...(explicitParentId ?? legacySourceId
+      ? { parentId: explicitParentId ?? legacySourceId }
       : {}),
-    ...(parentId ? { parentId } : {}),
     createdAt: item.createdAt as string,
     revision: item.revision as string,
   };
@@ -138,11 +136,12 @@ export class CardStore {
     const sourceLabel =
       (typeof source?.label === "string" ? source.label.trim() : "").slice(0, 300) ||
       "Untitled";
-    const sourceQuote = source ? cleanText(source.quote, "source quote", 20_000) : undefined;
     const navigationParent =
       parentId === undefined ? (source?.id ?? null) : parentId;
     const cleanedParent =
-      typeof navigationParent === "string" && navigationParent.trim()
+      typeof navigationParent === "string" &&
+      navigationParent.trim() &&
+      navigationParent.trim() !== COLLECTION_ROOT_ID
         ? navigationParent.trim()
         : undefined;
     const createdAt = new Date().toISOString();
@@ -155,14 +154,7 @@ export class CardStore {
           id,
           question: input.question,
           answer: input.answer,
-          ...(source
-            ? {
-                sourceId: source.id,
-                sourceLabel,
-                sourceRevision: source.revision,
-                sourceQuote,
-              }
-            : {}),
+          ...(source ? { sourceLabel } : {}),
           ...(cleanedParent ? { parentId: cleanedParent } : {}),
           createdAt,
         };
@@ -192,19 +184,20 @@ export class CardStore {
         input.answer === undefined
           ? found.answer
           : cleanText(input.answer, "answer", MAX_ANSWER);
+      const parentId =
+        input.parentId === undefined
+          ? found.parentId
+          : typeof input.parentId === "string" &&
+              input.parentId.trim() &&
+              input.parentId.trim() !== COLLECTION_ROOT_ID
+            ? input.parentId.trim()
+            : undefined;
       const base: Omit<Card, "revision"> = {
         id: found.id,
         question,
         answer,
-        ...(found.sourceId && found.sourceLabel && found.sourceRevision && found.sourceQuote
-          ? {
-              sourceId: found.sourceId,
-              sourceLabel: found.sourceLabel,
-              sourceRevision: found.sourceRevision,
-              sourceQuote: found.sourceQuote,
-            }
-          : {}),
-        ...(found.parentId ? { parentId: found.parentId } : {}),
+        ...(found.sourceLabel ? { sourceLabel: found.sourceLabel } : {}),
+        ...(parentId ? { parentId } : {}),
         createdAt: found.createdAt,
       };
       const updated: Card = {

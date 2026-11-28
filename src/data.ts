@@ -1,5 +1,13 @@
 export type DocKind = "Note" | "Proposition" | "Source" | "Guide" | "Topic";
 
+/**
+ * Reserved navigation parent meaning "direct child of the collection root".
+ * Documents extracted from a source normally fall back to that source when
+ * they have no explicit parent. The sentinel lets a moved extract stay at the
+ * root without that legacy fallback pulling it back under its source.
+ */
+export const COLLECTION_ROOT_ID = "collection";
+
 export interface DocSourceSelector {
   quote: string;
   prefix?: string;

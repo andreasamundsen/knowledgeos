@@ -1,6 +1,6 @@
 /**
  * Cards are the reviewable unit generated from a source passage or authored
- * directly in the card library. They live in a sidecar file, not in the
+ * through the unified library tree. They live in a sidecar file, not in the
  * document tree. Their FSRS schedule stays separate from the topic ladder, but
  * the Review session interleaves due cards and due topics.
  */
@@ -32,18 +32,16 @@ export const CARD_GRADE_LABELS: Record<CardGrade, string> = {
 };
 
 /**
- * Cards made from a document carry source provenance. Cards authored in the
- * library do not; their source fields are absent rather than fake strings.
+ * Cards made from a document may carry a plain source label as metadata.
+ * Navigation is owned separately through `parentId`; cards never link back to
+ * a source document, revision, or quoted passage.
  */
 export interface Card {
   id: string;
   question: string;
   answer: string;
-  sourceId?: string;
   sourceLabel?: string;
-  sourceRevision?: string;
-  sourceQuote?: string;
-  /** App-owned navigation parent. Source provenance remains above. */
+  /** App-owned navigation parent. */
   parentId?: string;
   createdAt: string;
   revision: string;
@@ -116,7 +114,6 @@ export interface CardReviewResult {
 export interface CardBatch {
   id: string;
   cardIds: string[];
-  sourceId: string | null;
   label: string;
   createdAt: string;
 }
