@@ -35,6 +35,7 @@ import {
   getReviewQueue,
   listCards,
   listDocuments,
+  listHighlights,
   listModels,
   openReviewTopic,
   renameCollection,
@@ -87,6 +88,7 @@ import type { DesktopContextKind, DesktopContextPayload } from "./desktop";
 import { renderMarkdown } from "./markdown";
 import { citedCitations } from "./citations";
 import { collectSourceExtracts } from "./extractions";
+import type { HighlightRecord } from "./highlights";
 import { SourceExtractions } from "./SourceExtractions";
 import { useTextFieldUndo } from "./text-history";
 
@@ -759,6 +761,7 @@ function indexLibraryNodes(node: LibraryNode, map: Map<string, LibraryNode>): vo
 export default function App() {
   useTextFieldUndo();
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [highlights, setHighlights] = useState<HighlightRecord[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [activeId, setActiveId] = useState<string>(readSavedActive);
   const [collectionName, setCollectionName] = useState("Collection");
@@ -882,8 +885,8 @@ export default function App() {
 
   const activeDoc = docs.find((doc) => doc.id === activeId) ?? null;
   const sourceExtracts = useMemo(
-    () => collectSourceExtracts(docs, activeDoc?.id, activeDoc?.revision),
-    [docs, activeDoc?.id, activeDoc?.revision],
+    () => collectSourceExtracts(docs, activeDoc?.id, activeDoc?.revision, highlights),
+    [docs, highlights, activeDoc?.id, activeDoc?.revision],
   );
   useEffect(() => {
     setExtractStaleCount(0);
@@ -900,8 +903,8 @@ export default function App() {
     ? (docs.find((doc) => doc.id === reviewItem.document.id) ?? reviewItem.document)
     : null;
   const reviewSourceExtracts = useMemo(
-    () => collectSourceExtracts(docs, reviewDoc?.id, reviewDoc?.revision),
-    [docs, reviewDoc?.id, reviewDoc?.revision],
+    () => collectSourceExtracts(docs, reviewDoc?.id, reviewDoc?.revision, highlights),
+    [docs, highlights, reviewDoc?.id, reviewDoc?.revision],
   );
   useEffect(() => {
     setReviewExtractStaleCount(0);
@@ -1133,8 +1136,12 @@ export default function App() {
     setLoading(true);
     setLoadError(null);
     try {
-      const documents = await listDocuments();
+      const [documents, storedHighlights] = await Promise.all([
+        listDocuments(),
+        listHighlights().catch(() => [] as HighlightRecord[]),
+      ]);
       setDocs(documents);
+      setHighlights(storedHighlights);
       setServiceOnline(true);
       setSaveError(null);
       try {
@@ -2139,12 +2146,14 @@ export default function App() {
   const refreshFromDisk = useCallback(async () => {
     const seq = ++refreshSeq.current;
     try {
-      const [fresh, collection] = await Promise.all([
+      const [fresh, collection, freshHighlights] = await Promise.all([
         listDocuments(),
         getCollection().catch(() => null),
+        listHighlights().catch(() => null),
       ]);
       if (seq !== refreshSeq.current) return;
       setServiceOnline(true);
+      if (freshHighlights) setHighlights(freshHighlights);
       if (collection) {
         setCollectionName(collection.name);
         setCollectionRevision(collection.revision);
@@ -2199,7 +2208,11 @@ export default function App() {
         return;
       }
       try {
-        const fresh = await getDocument(edit.docId);
+        const [fresh, freshHighlights] = await Promise.all([
+          getDocument(edit.docId),
+          listHighlights().catch(() => null),
+        ]);
+        if (freshHighlights) setHighlights(freshHighlights);
         setDocs((previous) => {
           const exists = previous.some((doc) => doc.id === fresh.id);
           return exists
@@ -2407,7 +2420,16 @@ export default function App() {
     } finally {
       const remainingDocs = docsRef.current.filter((document) => !removedDocuments.has(document.id));
       const remainingCards = cards.filter((card) => !removedCards.has(card.id));
-      if (removedDocuments.size > 0) setDocs(remainingDocs);
+      if (removedDocuments.size > 0) {
+        setDocs(remainingDocs);
+        setHighlights((previous) =>
+          previous.filter(
+            (highlight) =>
+              !removedDocuments.has(highlight.parentId) &&
+              !removedDocuments.has(highlight.childId),
+          ),
+        );
+      }
       if (removedCards.size > 0) setCards(remainingCards);
       if (removedDocuments.has(activeIdRef.current)) {
         const nextActive = remainingDocs[0]?.id ?? "";
@@ -3107,6 +3129,12 @@ export default function App() {
         } else {
           const remaining = docsRef.current.filter((doc) => doc.id !== edit.docId);
           setDocs(remaining);
+          setHighlights((previous) =>
+            previous.filter(
+              (highlight) =>
+                highlight.childId !== edit.docId && highlight.parentId !== edit.docId,
+            ),
+          );
           if (activeIdRef.current === edit.docId) {
             setActiveId(remaining[0]?.id ?? "");
             if (remaining.length === 0) setMode("write");
@@ -3158,16 +3186,21 @@ export default function App() {
         return;
       }
       const fresh = await getDocument(sourceId);
-      const created = await extractDocument(sourceId, {
+      const extracted = await extractDocument(sourceId, {
         quote: selected.text,
         heading: selected.heading || undefined,
         baseRevision: fresh.revision,
       });
+      const created = extracted.document;
       setServiceOnline(true);
       setSaveError(null);
       setSaveState("saved");
       setExternalDoc(null);
       setDocs((previous) => [created, ...previous.filter((doc) => doc.id !== created.id)]);
+      setHighlights((previous) => [
+        ...previous.filter((highlight) => highlight.id !== extracted.highlight.id),
+        extracted.highlight,
+      ]);
       setActiveId(sourceId);
       if (!inReview) setMode("write");
       setQuery("");

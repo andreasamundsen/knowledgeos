@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BundleStore, ConflictError, ValidationError } from "../store";
 import { EditHistory } from "../edits";
+import { HighlightStore } from "../highlights";
 import { AgentWrites } from "./writes";
 import { CitationRegistry, executeAgentTool } from "./tools";
 import { LibraryIndex } from "../librarian/retrieval";
@@ -11,6 +12,7 @@ import { LibraryIndex } from "../librarian/retrieval";
 let root: string;
 let store: BundleStore;
 let history: EditHistory;
+let highlights: HighlightStore;
 let writes: AgentWrites;
 
 beforeEach(async () => {
@@ -18,7 +20,8 @@ beforeEach(async () => {
   store = new BundleStore(root);
   await store.init();
   history = new EditHistory(root);
-  writes = new AgentWrites(store, history);
+  highlights = new HighlightStore(root);
+  writes = new AgentWrites(store, history, highlights);
 });
 
 afterEach(async () => {
@@ -60,8 +63,13 @@ describe("AgentWrites", () => {
 
     expect(result.action).toBe("extract");
     expect(result.document.kind).toBe("Topic");
-    expect(result.document.source?.id).toBe(source.id);
+    expect(result.document.parentId).toBe(source.id);
+    expect(result.document.source).toBeUndefined();
     expect(result.document.content.trim()).toBe("Second sentence.");
+    const records = await highlights.listForParent(source.id);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.childId).toBe(result.document.id);
+    expect(records[0]?.quote).toBe("Second sentence.");
 
     const edit = await history.get(result.editId);
     expect(edit?.record.action).toBe("extract");
@@ -74,7 +82,7 @@ describe("AgentWrites", () => {
         baseRevision: "stale",
       }),
     ).rejects.toBeInstanceOf(ConflictError);
-    expect((await store.list()).filter((doc) => doc.source?.id === source.id)).toHaveLength(1);
+    expect((await store.list()).filter((doc) => doc.parentId === source.id)).toHaveLength(1);
   });
 
   it("executes a write tool and refreshes the agent context", async () => {
@@ -137,7 +145,9 @@ describe("AgentWrites", () => {
     expect(result.edit?.action).toBe("extract");
     const child = context.docs.find((doc) => doc.id === result.edit?.docId);
     expect(child?.kind).toBe("Topic");
-    expect(child?.source?.id).toBe(source.id);
+    expect(child?.parentId).toBe(source.id);
+    expect(child?.source).toBeUndefined();
+    expect(await highlights.listForParent(source.id)).toHaveLength(1);
   });
 
   it("appends content and rejects a stale revision without writing", async () => {

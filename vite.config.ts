@@ -37,6 +37,7 @@ export default defineConfig({
     },
     proxy: {
       "/api": apiProxy,
+      "/attachments": apiProxy,
     },
   },
 });

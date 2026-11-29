@@ -123,6 +123,86 @@ describe("extraction marks", () => {
     expect(extracts[0]?.label).toBe("A legacy extract.");
   });
 
+  it("collects parent-owned sidecar highlights alongside legacy source children", () => {
+    const source = doc({ id: "doc_source", content: "Parent source." });
+    const child = doc({
+      id: "doc_sidecar",
+      content: "A sidecar extract.",
+      parentId: "doc_source",
+    });
+    const legacy = doc({
+      id: "doc_legacy",
+      content: "A legacy extract.",
+      source: {
+        id: "doc_source",
+        title: "Parent",
+        selector: { quote: "A legacy extract." },
+      },
+    });
+    const highlight = {
+      id: "hl_1",
+      parentId: "doc_source",
+      childId: "doc_sidecar",
+      quote: "A sidecar extract.",
+      prefix: "Parent",
+      suffix: "source.",
+      heading: "Section",
+      parentRevision: "rev_old",
+      createdAt: "2026-11-27T00:00:00.000Z",
+    };
+
+    const extracts = collectSourceExtracts(
+      [source, child, legacy],
+      "doc_source",
+      "rev_new",
+      [highlight],
+    );
+
+    expect(extracts.map((extract) => extract.id)).toEqual([
+      "doc_sidecar",
+      "doc_legacy",
+    ]);
+    expect(extracts[0]).toMatchObject({
+      quote: "A sidecar extract.",
+      prefix: "Parent",
+      suffix: "source.",
+      heading: "Section",
+      sourceRevision: "rev_old",
+      revisionChanged: true,
+    });
+  });
+
+  it("prefers a parent-owned highlight over legacy source metadata for the same child", () => {
+    const source = doc({ id: "doc_source", content: "Parent source." });
+    const child = doc({
+      id: "doc_child",
+      content: "The child body.",
+      parentId: "doc_source",
+      source: {
+        id: "doc_source",
+        title: "Parent",
+        selector: { quote: "The old quote." },
+      },
+    });
+    const highlight = {
+      id: "hl_1",
+      parentId: "doc_source",
+      childId: "doc_child",
+      quote: "The sidecar quote.",
+      createdAt: "2026-11-27T00:00:00.000Z",
+    };
+
+    const extracts = collectSourceExtracts(
+      [source, child],
+      "doc_source",
+      source.revision,
+      [highlight],
+    );
+
+    expect(extracts).toHaveLength(1);
+    expect(extracts[0]?.quote).toBe("The sidecar quote.");
+  });
+
   it("normalizes quotes without leaving surrounding whitespace", () => {
     expect(normalizeQuote(" \n A  passage \t ")).toBe("A passage");
   });

@@ -1,4 +1,5 @@
 import { documentTitle, firstParagraph, type Doc } from "./data";
+import type { HighlightRecord } from "./highlights";
 
 export interface SourceExtract {
   id: string;
@@ -119,32 +120,79 @@ export function findExtractMatch(
   return { start: contextual[0], end: contextual[0] + needle.length };
 }
 
-/** Child documents whose source is the active document. */
+/** Child extracts belonging to the active document. */
 export function collectSourceExtracts(
   docs: Doc[],
   sourceId: string | undefined,
   sourceRevision?: string,
+  highlights: readonly HighlightRecord[] = [],
 ): SourceExtract[] {
   if (!sourceId) return [];
-  return docs
-    .filter((doc) => doc.id !== sourceId && doc.source?.id === sourceId)
-    .map((doc) => {
-      const selector = doc.source?.selector;
-      const quote = (selector?.quote ?? firstParagraph(doc.content)).trim();
-      return {
-        id: doc.id,
-        label: documentTitle(doc, "Extract"),
-        quote,
-        prefix: selector?.prefix ?? "",
-        suffix: selector?.suffix ?? "",
-        heading: selector?.heading,
-        sourceRevision: doc.source?.revision,
-        revisionChanged: Boolean(
-          sourceRevision &&
-            doc.source?.revision &&
-            doc.source.revision !== sourceRevision,
-        ),
-      };
-    })
-    .filter((extract) => extract.quote.length > 0);
+
+  const docsById = new Map(docs.map((doc) => [doc.id, doc]));
+  const parentHighlights = new Map(
+    highlights
+      .filter((highlight) => highlight.parentId === sourceId)
+      .map((highlight) => [highlight.childId, highlight]),
+  );
+  const extracts: SourceExtract[] = [];
+
+  const fromHighlight = (highlight: HighlightRecord): SourceExtract | null => {
+    const quote = highlight.quote.trim();
+    if (!quote) return null;
+    const child = docsById.get(highlight.childId);
+    return {
+      id: highlight.childId,
+      label: child ? documentTitle(child, "Extract") : "Extract",
+      quote,
+      prefix: highlight.prefix ?? "",
+      suffix: highlight.suffix ?? "",
+      heading: highlight.heading,
+      sourceRevision: highlight.parentRevision,
+      revisionChanged: Boolean(
+        sourceRevision &&
+          highlight.parentRevision &&
+          highlight.parentRevision !== sourceRevision,
+      ),
+    };
+  };
+
+  for (const doc of docs) {
+    if (doc.id === sourceId) continue;
+    const highlight = parentHighlights.get(doc.id);
+    if (highlight) {
+      const extract = fromHighlight(highlight);
+      if (extract) extracts.push(extract);
+      parentHighlights.delete(doc.id);
+      continue;
+    }
+    if (doc.source?.id !== sourceId) continue;
+
+    const selector = doc.source.selector;
+    const quote = (selector?.quote ?? firstParagraph(doc.content)).trim();
+    if (!quote) continue;
+    extracts.push({
+      id: doc.id,
+      label: documentTitle(doc, "Extract"),
+      quote,
+      prefix: selector?.prefix ?? "",
+      suffix: selector?.suffix ?? "",
+      heading: selector?.heading,
+      sourceRevision: doc.source.revision,
+      revisionChanged: Boolean(
+        sourceRevision &&
+          doc.source.revision &&
+          doc.source.revision !== sourceRevision,
+      ),
+    });
+  }
+
+  // A highlight whose child is missing (for example after an external file
+  // deletion) remains a stale marker rather than silently disappearing.
+  for (const highlight of parentHighlights.values()) {
+    const extract = fromHighlight(highlight);
+    if (extract) extracts.push(extract);
+  }
+
+  return extracts;
 }

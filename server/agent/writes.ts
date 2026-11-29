@@ -7,6 +7,7 @@ import {
   type StoredDoc,
 } from "../store";
 import { EditHistory, type EditAction } from "../edits";
+import { HighlightStore } from "../highlights";
 
 export const MAX_WRITE_CHARS = 100_000;
 
@@ -49,6 +50,7 @@ export class AgentWrites {
   constructor(
     private readonly store: BundleStore,
     private readonly history: EditHistory,
+    private readonly highlights?: HighlightStore,
   ) {}
 
   async create(input: CreateWriteInput): Promise<WriteResult> {
@@ -84,15 +86,21 @@ export class AgentWrites {
     const source = await this.requireCurrent(input.sourceId);
     assertRevision(source, input.baseRevision);
 
-    const document = await this.store.extract(source.id, {
+    const extracted = await this.store.extractWithHighlight(source.id, {
       quote: input.quote,
       ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       ...(input.heading?.trim() ? { heading: input.heading.trim() } : {}),
       baseRevision: source.revision,
     });
+    const document = extracted.document;
 
     let staged;
+    let highlightId: string | null = null;
     try {
+      if (this.highlights) {
+        const highlight = await this.highlights.create(extracted.highlight);
+        highlightId = highlight.id;
+      }
       staged = await this.history.stage({
         docId: document.id,
         action: "extract",
@@ -101,6 +109,9 @@ export class AgentWrites {
       });
       await this.history.commit(staged.record.id, document.revision);
     } catch (error) {
+      if (highlightId) {
+        await this.highlights?.remove(highlightId).catch(() => undefined);
+      }
       await this.history.discard(staged?.record.id ?? "").catch(() => undefined);
       await this.store.remove(document.id).catch(() => undefined);
       throw error;

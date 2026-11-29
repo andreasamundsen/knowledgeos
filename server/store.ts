@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
 import { seedDocs, slugifyFile, markdownToPlain, documentLabel, titleFromSelection, COLLECTION_ROOT_ID, type Doc, type DocKind, type DocSource } from "../src/data";
+import type { HighlightDraft } from "../src/highlights";
 
 const KINDS: DocKind[] = ["Note", "Proposition", "Source", "Guide", "Topic"];
 
@@ -41,11 +42,23 @@ export interface UpdateInput {
   baseRevision?: string;
 }
 
+export interface MigrateLegacyExtractInput {
+  /** Fill navigation only when the document has no explicit parent. */
+  parentId?: string;
+  /** Remove the old child-owned source block after sidecar backfill. */
+  stripSource?: boolean;
+}
+
 export interface ExtractInput {
   quote: string;
   title?: string;
   heading?: string;
   baseRevision?: string;
+}
+
+export interface ExtractResult {
+  document: StoredDoc;
+  highlight: HighlightDraft;
 }
 
 export class NotFoundError extends Error {
@@ -455,6 +468,14 @@ export class BundleStore {
   }
 
   async extract(sourceId: string, input: ExtractInput): Promise<StoredDoc> {
+    const result = await this.extractWithHighlight(sourceId, input);
+    return result.document;
+  }
+
+  async extractWithHighlight(
+    sourceId: string,
+    input: ExtractInput,
+  ): Promise<ExtractResult> {
     return this.enqueue(async () => {
       const source = await this.get(sourceId);
       if (!source) throw new NotFoundError(`Document not found: ${sourceId}`);
@@ -502,25 +523,31 @@ export class BundleStore {
           .trimEnd(),
         ...(input.heading?.trim() ? { heading: input.heading.trim() } : {}),
       };
-      const sourceMeta: DocSource = {
-        id: source.id,
-        title: source.title,
-        fileName: source.fileName,
-        revision: source.revision,
-        selector,
-      };
+      const childId = `doc_${crypto.randomUUID()}`;
       const frontmatter: Record<string, unknown> = {
-        id: `doc_${crypto.randomUUID()}`,
+        id: childId,
         type: "Topic",
         ...(requestedTitle ? { title: requestedTitle, titleManual: true } : {}),
         created: now,
         updated: now,
         status: "draft",
         parentId: source.id,
-        source: sourceMeta,
       };
       await this.writeDocument(fileName, frontmatter, content);
-      return this.readDocument(fileName);
+      const document = await this.readDocument(fileName);
+
+      return {
+        document,
+        highlight: {
+          parentId: source.id,
+          childId,
+          quote: sourceQuote,
+          ...(selector.prefix ? { prefix: selector.prefix } : {}),
+          ...(selector.suffix ? { suffix: selector.suffix } : {}),
+          ...(selector.heading ? { heading: selector.heading } : {}),
+          parentRevision: source.revision,
+        },
+      };
     });
   }
 
@@ -565,6 +592,58 @@ export class BundleStore {
       if (typeof frontmatter.status !== "string") frontmatter.status = "draft";
 
       await this.writeDocument(current.fileName, frontmatter, content);
+      return this.readDocument(current.fileName);
+    });
+  }
+
+  async migrateLegacyExtract(
+    id: string,
+    input: MigrateLegacyExtractInput,
+  ): Promise<StoredDoc> {
+    return this.enqueue(async () => {
+      const current = await this.get(id);
+      if (!current) throw new NotFoundError(`Document not found: ${id}`);
+      const frontmatter: Record<string, unknown> = { ...current.frontmatter };
+      let changed = false;
+
+      const requestedParent =
+        typeof input.parentId === "string" ? input.parentId.trim() : "";
+      const navigationParent =
+        requestedParent === COLLECTION_ROOT_ID ? "" : requestedParent;
+      if (!current.parentId && navigationParent) {
+        frontmatter.parentId = navigationParent;
+        changed = true;
+      }
+
+      if (input.stripSource && current.source) {
+        const explicitTitle =
+          typeof frontmatter.title === "string" && frontmatter.title.trim()
+            ? frontmatter.title.trim()
+            : "";
+        const manualTitle =
+          frontmatter.titleManual === true || frontmatter.titleManual === "true";
+        const selector = current.source.selector;
+        const autoQuoteTitle = selector?.quote
+          ? titleFromSelection(selector.quote)
+          : "";
+        const autoHeadingTitle = selector?.heading?.trim().slice(0, 120) || "";
+        const legacyAutoTitle =
+          current.kind === "Topic" &&
+          Boolean(explicitTitle) &&
+          !manualTitle &&
+          ((Boolean(autoQuoteTitle) && explicitTitle === autoQuoteTitle) ||
+            (Boolean(autoHeadingTitle) && explicitTitle === autoHeadingTitle));
+        if (legacyAutoTitle) {
+          delete frontmatter.title;
+          delete frontmatter.titleManual;
+        }
+        delete frontmatter.source;
+        changed = true;
+      }
+
+      if (!changed) return current;
+      frontmatter.updated = new Date().toISOString();
+      await this.writeDocument(current.fileName, frontmatter, current.content);
       return this.readDocument(current.fileName);
     });
   }

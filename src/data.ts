@@ -33,10 +33,11 @@ export interface Doc {
   revision?: string;
   status?: string;
   fileName?: string;
+  /** Legacy extraction provenance; new extraction selectors live in `highlights.jsonl`. */
   source?: DocSource;
   /** True when frontmatter stores an explicit title; otherwise labels derive from content. */
   hasTitle?: boolean;
-  /** App-owned navigation parent. Extraction provenance stays in `source`. */
+  /** App-owned navigation parent. */
   parentId?: string;
 }
 

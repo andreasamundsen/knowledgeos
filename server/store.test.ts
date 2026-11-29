@@ -70,7 +70,7 @@ describe("BundleStore", () => {
     expect(fetched?.revision).toBe(created.revision);
   });
 
-  it("persists navigation parents without replacing source provenance", async () => {
+  it("persists navigation parents without adding legacy source provenance", async () => {
     const store = await makeStore();
     const parent = await store.create({ content: "A branch." });
     const child = await store.create({
@@ -87,7 +87,7 @@ describe("BundleStore", () => {
 
     const extract = await store.extract(parent.id, { quote: "A branch." });
     expect(extract.parentId).toBe(parent.id);
-    expect(extract.source?.id).toBe(parent.id);
+    expect(extract.source).toBeUndefined();
 
     const updated = await store.update(child.id, { content: "Still filed." });
     expect(updated.parentId).toBe(parent.id);
@@ -289,17 +289,18 @@ describe("BundleStore", () => {
     expect(rawAfter).toContain("custom_field: keep-me");
   });
 
-  it("extracts a selection into a new topic with source provenance", async () => {
+  it("extracts a selection into a new topic with a parent-owned highlight", async () => {
     const store = await makeStore();
     const source = (await store.list()).find((doc) => doc.id === "doc_library_conversation");
     expect(source).toBeDefined();
     const quote = "Capture a source without pretending you have understood it.";
 
-    const child = await store.extract(source!.id, {
+    const extracted = await store.extractWithHighlight(source!.id, {
       quote,
       heading: "The loop",
       baseRevision: source!.revision,
     });
+    const child = extracted.document;
 
     expect(child.kind).toBe("Topic");
     expect(child.content.trim()).toBe(
@@ -309,11 +310,12 @@ describe("BundleStore", () => {
     expect(child.title).toBe(
       "Capture a source without pretending you have understood it.",
     );
-    expect(child.source?.id).toBe(source!.id);
-    expect(child.source?.title).toBe(source!.title);
-    expect(child.source?.selector?.quote).toBe(quote);
-    expect(child.source?.selector?.heading).toBe("The loop");
-    expect(child.source?.revision).toBe(source!.revision);
+    expect(child.source).toBeUndefined();
+    expect(extracted.highlight.parentId).toBe(source!.id);
+    expect(extracted.highlight.childId).toBe(child.id);
+    expect(extracted.highlight.quote).toBe(quote);
+    expect(extracted.highlight.heading).toBe("The loop");
+    expect(extracted.highlight.parentRevision).toBe(source!.revision);
 
     const raw = await fs.readFile(
       path.join(store.documentsDir, child.fileName),
@@ -321,6 +323,7 @@ describe("BundleStore", () => {
     );
     expect(raw).not.toMatch(/^title:/m);
     expect(raw).not.toMatch(/^titleManual:/m);
+    expect(raw).not.toMatch(/^source:/m);
 
     const parentAfter = await store.get(source!.id);
     expect(parentAfter?.content).toBe(source!.content);
@@ -360,16 +363,17 @@ describe("BundleStore", () => {
       "Evaluation is evidence.",
     ].join("\n");
 
-    const child = await store.extract(source.id, {
+    const extracted = await store.extractWithHighlight(source.id, {
       quote: selection,
       heading: "Ongoing evaluation",
       baseRevision: source.revision,
     });
+    const child = extracted.document;
 
     expect(child.content.trim()).toBe(markdown);
     expect(child.hasTitle).toBe(false);
     expect(child.title).toBe("Training stages");
-    expect(child.source?.selector?.quote).toBe(
+    expect(extracted.highlight.quote).toBe(
       "Training stages Pretraining In pretraining, a model learns from data. Instruction tuning Instruction tuning uses examples. Ongoing evaluation Evaluation is evidence.",
     );
   });
@@ -381,15 +385,16 @@ describe("BundleStore", () => {
       content: "## The loop\n\nA body sentence for extraction.",
     });
 
-    const child = await store.extract(source.id, {
+    const extracted = await store.extractWithHighlight(source.id, {
       quote: "A body sentence for extraction.",
       heading: "The loop",
       title: "A custom title",
     });
+    const child = extracted.document;
 
     expect(child.title).toBe("A custom title");
     expect(child.hasTitle).toBe(true);
-    expect(child.source?.selector?.heading).toBe("The loop");
+    expect(extracted.highlight.heading).toBe("The loop");
     const raw = await fs.readFile(
       path.join(store.documentsDir, child.fileName),
       "utf8",
@@ -408,9 +413,20 @@ describe("BundleStore", () => {
     const filePath = path.join(store.documentsDir, child.fileName);
     const raw = await fs.readFile(filePath, "utf8");
     const autoTitle = titleFromSelection(quote);
+    const sourceBlock = [
+      "source:",
+      `  id: ${JSON.stringify(source.id)}`,
+      `  title: ${JSON.stringify(source.title)}`,
+      `  revision: ${JSON.stringify(source.revision)}`,
+      "  selector:",
+      `    quote: ${JSON.stringify(quote)}`,
+    ].join("\n");
     await fs.writeFile(
       filePath,
-      raw.replace(/^---\n/, `---\ntitle: ${JSON.stringify(autoTitle)}\n`),
+      raw.replace(
+        /^---\n/,
+        `---\ntitle: ${JSON.stringify(autoTitle)}\n${sourceBlock}\n`,
+      ),
       "utf8",
     );
 
@@ -434,14 +450,15 @@ describe("BundleStore", () => {
         "## The loop\n\n1. **Capture** a source.\n2. **Extract** what matters.\n\nA closing line.",
     });
 
-    const child = await store.extract(source.id, {
+    const extracted = await store.extractWithHighlight(source.id, {
       quote: "The loop Capture a source. Extract what matters.",
     });
+    const child = extracted.document;
 
     expect(child.content.trim()).toBe(
       "## The loop\n\n1. **Capture** a source.\n2. **Extract** what matters.",
     );
-    expect(child.source?.selector?.quote).toBe(
+    expect(extracted.highlight.quote).toBe(
       "The loop Capture a source. Extract what matters.",
     );
 
@@ -476,11 +493,12 @@ describe("BundleStore", () => {
       quote: "A note is a place to think.",
     });
 
-    const grandchild = await store.extract(child.id, {
+    const extracted = await store.extractWithHighlight(child.id, {
       quote: "A note is a place",
     });
-    expect(grandchild.source?.id).toBe(child.id);
-    expect(grandchild.source?.title).toBe(child.title);
+    const grandchild = extracted.document;
+    expect(extracted.highlight.parentId).toBe(child.id);
+    expect(extracted.highlight.childId).toBe(grandchild.id);
 
     await expect(
       store.extract(source!.id, {

@@ -210,3 +210,25 @@
 .editor--fallback {
   min-height: calc(100dvh - 300px);
 }
+
+.muya-shell .mu-editor img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.editor-image-status {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.editor-image-status.is-success {
+  color: var(--accent);
+}
+
+.editor-image-status.is-error {
+  color: var(--danger);
+}

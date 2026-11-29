@@ -1,5 +1,13 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import chokidar from "chokidar";
+import { promises as fsp } from "node:fs";
+import {
+  AttachmentError,
+  attachmentFilePath,
+  attachmentMime,
+  createAttachment,
+  MAX_ATTACHMENT_BYTES,
+} from "./attachments";
 import {
   BundleStore,
   CollectionConflictError,
@@ -21,6 +29,7 @@ import { CardDraftError, draftCards } from "./agent/card-drafts";
 import { COLLECTION_ROOT_ID, documentTitle } from "../src/data";
 import { EditHistory } from "./edits";
 import { CardConflictError, CardStore } from "./cards";
+import { HighlightStore } from "./highlights";
 import { CardEditHistory } from "./card-edits";
 import { CardNotDueError, CardReviewScheduler } from "./card-review";
 import type { CardGrade } from "../src/cards";
@@ -81,7 +90,8 @@ const store = new BundleStore(bundlePath);
 const apiToken = issueApiToken(store.root);
 const reviewScheduler = new ReviewScheduler(store.root);
 const editHistory = new EditHistory(store.root);
-const agentWrites = new AgentWrites(store, editHistory);
+const highlightStore = new HighlightStore(store.root);
+const agentWrites = new AgentWrites(store, editHistory, highlightStore);
 const cardStore = new CardStore(store.root);
 const cardEditHistory = new CardEditHistory(store.root);
 const cardReviewScheduler = new CardReviewScheduler(store.root);
@@ -187,7 +197,54 @@ if (corsOrigin) {
   });
 }
 app.use("/api", requireApiToken(apiToken, allowedOrigins));
+app.post(
+  "/api/attachments",
+  express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES }),
+  async (request: Request, response: Response, next: NextFunction) => {
+    try {
+      if (!Buffer.isBuffer(request.body)) {
+        throw new AttachmentError("Send the image as raw bytes.");
+      }
+      const stored = await createAttachment(store.root, request.body);
+      response.status(201).json(stored);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 app.use(express.json({ limit: "4mb" }));
+
+app.get(
+  "/attachments/:fileName",
+  requireApiToken(apiToken, allowedOrigins),
+  async (request: Request, response: Response, next: NextFunction) => {
+    const rawFileName = request.params.fileName;
+    const fileName = Array.isArray(rawFileName) ? (rawFileName[0] ?? "") : rawFileName;
+    const filePath = attachmentFilePath(store.root, fileName);
+    const mime = attachmentMime(fileName);
+    if (!filePath || !mime) {
+      response.status(404).json({ error: "not_found", message: "Attachment not found." });
+      return;
+    }
+    try {
+      const content = await fsp.readFile(filePath);
+      response
+        .set({
+          "Content-Type": mime,
+          "Content-Disposition": "inline",
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        })
+        .send(content);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        response.status(404).json({ error: "not_found", message: "Attachment not found." });
+        return;
+      }
+      next(error);
+    }
+  },
+);
 
 const clients = new Set<Response>();
 let version = 0;
@@ -386,6 +443,14 @@ app.get("/api/documents", async (_request: Request, response: Response, next: Ne
   }
 });
 
+app.get("/api/highlights", async (_request: Request, response: Response, next: NextFunction) => {
+  try {
+    response.json({ highlights: await highlightStore.list() });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/collection", async (_request: Request, response: Response, next: NextFunction) => {
   try {
     response.json({ collection: await store.getCollection() });
@@ -465,11 +530,21 @@ app.post(
   "/api/documents/:id/extract",
   async (request: Request, response: Response, next: NextFunction) => {
     try {
-      const document = await store.extract(
+      const result = await store.extractWithHighlight(
         String(request.params.id),
         (request.body ?? {}) as ExtractInput,
       );
-      response.status(201).json({ document: publicDoc(document) });
+      let highlight;
+      try {
+        highlight = await highlightStore.create(result.highlight);
+      } catch (error) {
+        await store.remove(result.document.id).catch(() => undefined);
+        throw error;
+      }
+      response.status(201).json({
+        document: publicDoc(result.document),
+        highlight,
+      });
       broadcast();
     } catch (error) {
       next(error);
@@ -501,6 +576,7 @@ app.patch("/api/documents/:id", async (request: Request, response: Response, nex
 app.delete("/api/documents/:id", async (request: Request, response: Response, next: NextFunction) => {
   try {
     const document = await store.remove(String(request.params.id));
+    await highlightStore.removeForDocument(document.id);
     response.json({ document: publicDoc(document) });
     broadcast();
   } catch (error) {
@@ -540,6 +616,7 @@ app.post("/api/edits/:id/undo", async (request: Request, response: Response, nex
 
     if (record.action === "create" || record.action === "extract") {
       await store.remove(record.docId, record.afterRevision ?? undefined);
+      await highlightStore.removeForDocument(record.docId);
       const undone = await editHistory.markUndone(id);
       broadcast();
       response.json({ document: null, edit: undone });
@@ -1189,6 +1266,21 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
   }
   if (error instanceof ValidationError) {
     response.status(400).json({ error: "validation_error", message: error.message });
+    return;
+  }
+  if (error instanceof AttachmentError) {
+    response.status(error.status).json({ error: "attachment_error", message: error.message });
+    return;
+  }
+  if (
+    error &&
+    typeof error === "object" &&
+    (error as { type?: unknown }).type === "entity.too.large"
+  ) {
+    response.status(413).json({
+      error: "attachment_too_large",
+      message: "Images are limited to 12 MB.",
+    });
     return;
   }
   console.error("[knowledge] request failed", error);

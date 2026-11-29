@@ -263,10 +263,60 @@ function safeRendererPath(pathname) {
   return candidate;
 }
 
+const ATTACHMENT_NAME = /^[a-zA-Z0-9._-]+$/;
+const ATTACHMENT_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+function safeAttachmentPath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const relative = decoded.replace(/^\/attachments\//, "");
+  if (
+    !relative ||
+    !ATTACHMENT_NAME.test(relative) ||
+    relative.includes("..") ||
+    !ATTACHMENT_EXTENSIONS.has(path.extname(relative).toLowerCase())
+  ) {
+    return null;
+  }
+  const root = path.resolve(getBundleRoot(), "attachments");
+  const candidate = path.resolve(root, relative);
+  if (candidate === root || !candidate.startsWith(`${root}${path.sep}`)) {
+    return null;
+  }
+  return candidate;
+}
+
+async function serveAttachment(pathname) {
+  const filePath = safeAttachmentPath(pathname);
+  if (!filePath) return new Response("Not found", { status: 404 });
+  let content;
+  try {
+    content = await fsp.readFile(filePath);
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+  const extension = path.extname(filePath).toLowerCase();
+  return new Response(content, {
+    headers: {
+      "Content-Type": MIME_TYPES.get(extension) ?? "application/octet-stream",
+      "Content-Disposition": "inline",
+      "Cache-Control": "private, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 async function serveRenderer(request) {
   const url = new URL(request.url);
   if (url.protocol !== `${APP_SCHEME}:` || url.hostname !== "app") {
     return new Response("Not found", { status: 404 });
+  }
+  if (url.pathname.startsWith("/attachments/")) {
+    return serveAttachment(url.pathname);
   }
 
   let filePath = safeRendererPath(url.pathname);

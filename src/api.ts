@@ -1,4 +1,5 @@
 import type { Doc, DocKind } from "./data";
+import type { HighlightRecord } from "./highlights";
 import type {
   Card,
   CardBatch,
@@ -75,9 +76,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
+/**
+ * Upload one image as raw bytes. The server validates the file signature and
+ * returns the relative Markdown path; the caller inserts that path without
+ * ever receiving a filesystem handle.
+ */
+export async function uploadAttachment(file: File): Promise<string> {
+  const response = await fetch(apiUrl("/api/attachments"), {
+    method: "POST",
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+    },
+    body: file,
+  });
+  const payload = (await response.json().catch(() => ({}))) as ErrorPayload & {
+    path?: string;
+  };
+  if (!response.ok) {
+    throw new ApiError(response.status, payload);
+  }
+  if (typeof payload.path !== "string" || !payload.path.startsWith("attachments/")) {
+    throw new Error("The image upload did not return a usable path.");
+  }
+  // Markdown files live in documents/, so a link written into one of them must
+  // walk up one level to reach the bundle-owned attachments/ directory.
+  return `../${payload.path}`;
+}
+
 export async function listDocuments(): Promise<Doc[]> {
   const payload = await request<{ documents: Doc[] }>("/api/documents");
   return payload.documents;
+}
+
+export async function listHighlights(): Promise<HighlightRecord[]> {
+  const payload = await request<{ highlights: HighlightRecord[] }>("/api/highlights");
+  return payload.highlights;
 }
 
 export async function getCollection(): Promise<CollectionInfo> {
@@ -131,18 +164,22 @@ export interface ExtractDocumentInput {
   baseRevision?: string;
 }
 
+export interface ExtractDocumentResult {
+  document: Doc;
+  highlight: HighlightRecord;
+}
+
 export async function extractDocument(
   sourceId: string,
   input: ExtractDocumentInput,
-): Promise<Doc> {
-  const payload = await request<{ document: Doc }>(
+): Promise<ExtractDocumentResult> {
+  return request<ExtractDocumentResult>(
     `/api/documents/${encodeURIComponent(sourceId)}/extract`,
     {
       method: "POST",
       body: JSON.stringify(input),
     },
   );
-  return payload.document;
 }
 
 export async function getReviewQueue(): Promise<ReviewQueue> {

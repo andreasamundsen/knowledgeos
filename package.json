@@ -1,7 +1,7 @@
 {
   "name": "knowledge-os",
   "private": true,
-  "version": "0.1.18",
+  "version": "0.1.20",
   "description": "A local-first knowledge library with a librarian chat.",
   "productName": "Knowledge OS",
   "author": "Knowledge OS",
@@ -22,7 +22,8 @@
     "dist": "npm run build:desktop && electron-builder --win nsis --x64 --publish never",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "migrate:highlights": "tsx server/migrate-highlights.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

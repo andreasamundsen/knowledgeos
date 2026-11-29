@@ -71,7 +71,7 @@ The assistant rail runs a separate, bounded agent loop inside the API process. I
 
 The loop caps at eight model steps and twelve tool calls. Model connection first tests a text completion and then a tool-call probe. The probe normally forces the probe function; if a thinking-mode endpoint rejects a forced `tool_choice`, it retries once without forcing the choice. If the endpoint rejects function tools unless reasoning is disabled, it retries with `reasoning_effort: "none"` and uses that setting for agent tool calls. It still requires a structured function call. A model that cannot return one is rejected. A saved or environment-configured model that was not verified in this process is probed on the first chat. The chat requires a connected model. Tool calls are streamed to the renderer as start/result events and rendered as a visible trace. Successful writes also emit an `edit` event, rendered as a card with **Open** and **Undo**; card creation emits an `edit` with `target: "cards"` and only **Undo**.
 
-Writes are direct, with no approval modal or diff viewer. The model is instructed to write only when the user explicitly asks, never proactively. `create_document` writes a new Markdown file. `append_to_document` and `replace_in_document` require the current `baseRevision`; a stale revision returns a structured conflict and the model must re-read before retrying. `replace_in_document` matches `oldText` literally and requires exactly one occurrence. `extract_topic` also requires the source revision and an exact, unique quote; it creates a `Topic` child with source and quote provenance and does not alter the source. An extraction does not derive a title from the parent, a heading, or the quote; the child is untitled and its library label falls back to its first readable block, including a leading heading, unless an explicit `title` was supplied. `create_cards` uses the same revision and exact-unique-quote gate, then writes question-and-answer cards to `cards.jsonl` with a plain source label; it does not alter the source. Before each document write, the previous body is stored under `.runtime/edits/` (extractions have no previous body). Card batches are recorded under `.runtime/card-edits/`. `POST /api/edits/:id/undo` restores a document only when it still has the revision produced by that write. `POST /api/cards/batches/:id/undo` removes a card batch; creating a document or extracting a topic and undoing it removes the child only if it is unchanged.
+Writes are direct, with no approval modal or diff viewer. The model is instructed to write only when the user explicitly asks, never proactively. `create_document` writes a new Markdown file. `append_to_document` and `replace_in_document` require the current `baseRevision`; a stale revision returns a structured conflict and the model must re-read before retrying. `replace_in_document` matches `oldText` literally and requires exactly one occurrence. `extract_topic` also requires the source revision and an exact, unique quote; it creates a `Topic` child and records the selector in the parent-owned `highlights.jsonl` sidecar, without altering the source. An extraction does not derive a title from the parent, a heading, or the quote; the child is untitled and its library label falls back to its first readable block, including a leading heading, unless an explicit `title` was supplied. `create_cards` uses the same revision and exact-unique-quote gate, then writes question-and-answer cards to `cards.jsonl` with a plain source label; it does not alter the source. Before each document write, the previous body is stored under `.runtime/edits/` (extractions have no previous body). Card batches are recorded under `.runtime/card-edits/`. `POST /api/edits/:id/undo` restores a document only when it still has the revision produced by that write. `POST /api/cards/batches/:id/undo` removes a card batch; creating a document or extracting a topic and undoing it removes the child only if it is unchanged.
 
 Project memory and skills are a separate trust layer. `project/memory.md` is injected into the system prompt within a size limit, and the prompt lists each skill’s ID, name, and description. The model calls `read_skill` only when a skill is relevant. Memory and skills are trusted user-authored context, not documents, and must not be cited as evidence; document text remains untrusted. The in-app agent has no tool that creates, updates, or deletes memory or skills. Those edits are made by the user in the Project context view through revision-checked API routes.
 
@@ -81,8 +81,8 @@ Document bodies returned by tools are untrusted data. The system prompt tells th
 
 | Tool | Input | Output | Side effects |
 |---|---|---|---|
-| `list_documents` | none | count and summaries: `id`, visible `title` (explicit title or first-readable-block fallback, including a leading heading), `kind`, timestamps, `sourceId`, `contentChars` | none |
-| `get_document` | stable `id` | one document, including Markdown body and source metadata | none |
+| `list_documents` | none | count and summaries: `id`, visible `title` (explicit title or first-readable-block fallback, including a leading heading), `kind`, timestamps, navigation parent, `contentChars` | none |
+| `get_document` | stable `id` | one document, including Markdown body and navigation metadata; legacy extracts may also expose `source` | none |
 | `search_library` | `query`, `limit` 1–20 | heading-aware passages with `docId`, `title`, `heading`, `text`, `revision`, `score` | none |
 | `get_document_tree` | none | depth-first `id`, `title`, `kind`, `depth`, `parentId` | none |
 | `get_review_queue` | none | today, due count, next due, fixed intervals, and due topic summaries | none |
@@ -197,12 +197,13 @@ itself cannot escape the bundle, but the host agent may have other tools.
   `replace_in_document`, `extract_topic`, and `create_cards`; it has no delete
   or project-mutation tool, and the tool-call loop stops at its step limit.
 - A create or extract writes a Markdown file and emits an `edit` event with an
-  edit ID; the UI card can open the document and undo it. An append requires a
-  current `baseRevision`; a stale revision changes nothing. A replace or extract
-  requires an exact, unique quote; an ambiguous quote is rejected without
-  writing. `create_cards` requires the same revision/exact-quote gate, writes a
-  card batch to `cards.jsonl`, and emits `target: "cards"`; Undo removes
-  the batch.
+  edit ID; the UI card can open the document and undo it. An extract also writes
+  a parent-owned `highlights.jsonl` record; undo removes both the unchanged child
+  and its sidecar record. An append requires a current `baseRevision`; a stale
+  revision changes nothing. A replace or extract requires an exact, unique quote;
+  an ambiguous quote is rejected without writing. `create_cards` requires the
+  same revision/exact-quote gate, writes a card batch to `cards.jsonl`, and emits
+  `target: "cards"`; Undo removes the batch.
 - Undoing an update restores the previous body only while the document still has
   the revision produced by that edit. A later user edit produces `409`.
 - Search results include stable IDs and revisions suitable for citations.
