@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   findExtractMatch,
   normalizeWithOffsets,
@@ -9,16 +9,7 @@ const HIGHLIGHT_NAME = "knowledge-source-extract";
 
 interface SourceExtractionsProps {
   extracts: SourceExtract[];
-  onOpen: (id: string) => void;
   onStaleCountChange?: (count: number) => void;
-}
-
-interface MarkerState {
-  id: string;
-  label: string;
-  top: number | null;
-  stale: boolean;
-  revisionChanged: boolean;
 }
 
 interface TextSegment {
@@ -184,39 +175,23 @@ function makeHighlight(ranges: Range[]): unknown | null {
 }
 
 function applyExtractionState(
-  rail: HTMLElement,
   root: HTMLElement,
   extracts: SourceExtract[],
-): MarkerState[] {
+): number {
   const registry = getHighlightRegistry();
   const ranges: Range[] = [];
-  const markers: MarkerState[] = [];
-  const railTop = rail.getBoundingClientRect().top;
+  let staleCount = 0;
   const editorText = buildEditorText(root);
   const projection = normalizeWithOffsets(editorText.raw);
 
   for (const extract of extracts) {
     const range = rangeForExtract(editorText, projection, extract);
     if (!range) {
-      markers.push({
-        id: extract.id,
-        label: extract.label,
-        top: null,
-        stale: true,
-        revisionChanged: extract.revisionChanged,
-      });
+      staleCount += 1;
       continue;
     }
 
     ranges.push(range);
-    const rect = range.getBoundingClientRect();
-    markers.push({
-      id: extract.id,
-      label: extract.label,
-      top: Math.max(0, rect.top - railTop),
-      stale: false,
-      revisionChanged: extract.revisionChanged,
-    });
   }
 
   if (registry) {
@@ -229,50 +204,21 @@ function applyExtractionState(
     }
   }
 
-  // Keep multiple markers at the same passage from sitting on top of one
-  // another. The text highlight is the precise mark; this only offsets the
-  // clickable margin ticks.
-  const matched = markers
-    .filter((marker): marker is MarkerState & { top: number } => marker.top !== null)
-    .sort((left, right) => left.top - right.top);
-  let nextTop = 0;
-  for (const marker of matched) {
-    marker.top = Math.max(marker.top, nextTop);
-    nextTop = marker.top + 25;
-  }
-
-  const stale = markers.filter((marker) => marker.stale);
-  const staleTop = 8;
-  for (let index = 0; index < stale.length; index += 1) {
-    stale[index].top = staleTop + index * 25;
-  }
-
-  return markers.sort((left, right) => (left.top ?? 8) - (right.top ?? 8));
+  return staleCount;
 }
 
 export function SourceExtractions({
   extracts,
-  onOpen,
   onStaleCountChange,
 }: SourceExtractionsProps) {
-  const railRef = useRef<HTMLElement>(null);
-  const [markers, setMarkers] = useState<MarkerState[]>([]);
+  const anchorRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    onStaleCountChange?.(markers.filter((marker) => marker.stale).length);
-  }, [markers, onStaleCountChange]);
-
-  useEffect(
-    () => () => {
-      onStaleCountChange?.(0);
-    },
-    [onStaleCountChange],
-  );
-
-  useEffect(() => {
-    const rail = railRef.current;
-    if (!rail) return;
-    const container = rail.closest<HTMLElement>(".editor-wrap-rich");
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const container =
+      anchor.closest<HTMLElement>(".editor-wrap-rich") ??
+      anchor.closest<HTMLElement>(".editor-wrap");
     if (!container) return;
 
     let disposed = false;
@@ -284,8 +230,8 @@ export function SourceExtractions({
 
     const run = () => {
       if (disposed || !editor) return;
-      const next = applyExtractionState(rail, editor, extracts);
-      setMarkers(next);
+      const staleCount = applyExtractionState(editor, extracts);
+      onStaleCountChange?.(staleCount);
     };
 
     const schedule = () => {
@@ -319,7 +265,7 @@ export function SourceExtractions({
       attach(next);
     };
 
-    // Muya is lazy-loaded, and its editor can mount after this rail does.
+    // Muya is lazy-loaded, and its editor can mount after this anchor does.
     // Watch the wrapper instead of assuming the editor is present already.
     containerObserver = new MutationObserver(findEditor);
     containerObserver.observe(container, { childList: true, subtree: true });
@@ -336,43 +282,9 @@ export function SourceExtractions({
       resizeObserver?.disconnect();
       window.removeEventListener("resize", onWindowResize);
       getHighlightRegistry()?.delete(HIGHLIGHT_NAME);
+      onStaleCountChange?.(0);
     };
-  }, [extracts]);
+  }, [extracts, onStaleCountChange]);
 
-  return (
-    <aside
-      ref={railRef}
-      className="extract-rail"
-      aria-label="Extracts from this document"
-      data-extract-count={extracts.length}
-    >
-      <span className="extract-rail-line" aria-hidden="true" />
-      {markers.map((marker) => {
-        const stale = marker.stale;
-        const revisionNote = marker.revisionChanged ? " from an earlier revision" : "";
-        const title = stale
-          ? `No longer matches this document${revisionNote}: ${marker.label}`
-          : `Open extract${revisionNote}: ${marker.label}`;
-        return (
-          <button
-            key={marker.id}
-            type="button"
-            className={`extract-marker${stale ? " is-stale" : ""}`}
-            style={{ top: marker.top ?? 8 }}
-            onClick={() => onOpen(marker.id)}
-            aria-label={title}
-            title={title}
-            data-label={marker.label}
-          >
-            <span className="extract-marker-dot" aria-hidden="true" />
-            {stale && (
-              <span className="extract-marker-index" aria-hidden="true">
-                !
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </aside>
-  );
+  return <span ref={anchorRef} hidden aria-hidden="true" data-extract-count={extracts.length} />;
 }

@@ -57,7 +57,7 @@ The assistant rail runs a separate, bounded agent loop inside the API process. I
 
 | Tool | Input | Output |
 |---|---|---|
-| `list_documents` | `limit` 1–100 | stable IDs, labels, kinds, revisions, source IDs |
+| `list_documents` | `limit` 1–100 | stable IDs, labels, kinds, revisions, navigation parent IDs |
 | `get_document_tree` | none | depth, parent ID, kind, label |
 | `search_library` | `query`, `limit` 1–10 | numbered passages with stable IDs and revision |
 | `read_document` | stable `id` | one document body, truncated above 20,000 characters |
@@ -160,13 +160,15 @@ mcp_servers:
   knowledge_os:
     command: "node"
     args:
-      - "C:/Users/andre/knowledge-os/node_modules/tsx/dist/cli.mjs"
-      - "C:/Users/andre/knowledge-os/mcp/server.ts"
+      - "<repo>/node_modules/tsx/dist/cli.mjs"
+      - "<repo>/mcp/server.ts"
     env:
-      KNOWLEDGE_BUNDLE: "C:/Users/andre/knowledge-os/knowledge"
+      KNOWLEDGE_BUNDLE: "<repo>/knowledge"
       KNOWLEDGE_API_URL: "http://127.0.0.1:4317"
     timeout: 30
 ```
+
+Replace `<repo>` with the absolute checkout path.
 
 `npm run mcp` runs the same stdio server for a manual client. The process
 prints readiness to stderr only; stdout is reserved for MCP JSON-RPC.

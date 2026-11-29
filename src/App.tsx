@@ -4136,11 +4136,7 @@ export default function App() {
                   </button>
                 </div>
               ) : reviewDoc ? (
-                <div
-                  className={`editor-wrap review-wrap${
-                    reviewSourceExtracts.length > 0 ? " editor-wrap-rich has-extracts" : ""
-                  }`}
-                >
+                <div className="editor-wrap review-wrap">
                   <div className="editor-column">
                     <RichEditorBoundary
                       key={reviewDoc.id}
@@ -4181,7 +4177,6 @@ export default function App() {
                     <SourceExtractions
                       key={`review-${reviewDoc.id}`}
                       extracts={reviewSourceExtracts}
-                      onOpen={openExtract}
                       onStaleCountChange={setReviewExtractStaleCount}
                     />
                   )}
@@ -4751,11 +4746,7 @@ export default function App() {
             </header>
 
             <div className="stage-body">
-              <div
-                className={`editor-wrap editor-wrap-rich${
-                  sourceExtracts.length > 0 ? " has-extracts" : ""
-                }`}
-              >
+              <div className="editor-wrap editor-wrap-rich">
                 <div className="editor-column">
                   <RichEditorBoundary
                     fallback={
@@ -4797,7 +4788,6 @@ export default function App() {
                   <SourceExtractions
                     key={activeDoc.id}
                     extracts={sourceExtracts}
-                    onOpen={openExtract}
                     onStaleCountChange={setExtractStaleCount}
                   />
                 )}
