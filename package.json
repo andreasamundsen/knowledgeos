@@ -1,11 +1,18 @@
 {
   "name": "knowledge-os",
-  "private": true,
-  "version": "0.1.22",
-  "description": "A local-first knowledge library with a librarian chat.",
+  "version": "0.1.23",
+  "description": "A local-first knowledge workspace for reading, extraction, and spaced review.",
   "productName": "Knowledge OS",
-  "author": "Knowledge OS",
-  "license": "UNLICENSED",
+  "author": "Andreas Amundsen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andreasamundsen/knowledgeos.git"
+  },
+  "homepage": "https://github.com/andreasamundsen/knowledgeos#readme",
+  "bugs": {
+    "url": "https://github.com/andreasamundsen/knowledgeos/issues"
+  },
   "type": "module",
   "main": "electron/app.cjs",
   "scripts": {

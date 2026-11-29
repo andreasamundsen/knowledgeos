@@ -57,7 +57,7 @@ The installed app issues a fresh local API token on each start under `.runtime/a
 - Windows x64 only for the packaged beta.
 - Unsigned installer; SmartScreen may warn.
 - No auto-update, cloud sync, account, or telemetry.
-- No public license has been chosen yet.
+- Released under the MIT License.
 - Model access is OpenAI-compatible only; native Anthropic and Gemini protocols are not supported.
 - The assistant is optional, but requires a tool-capable model. Without one, chat explains what is missing instead of answering from a weaker local path.
 

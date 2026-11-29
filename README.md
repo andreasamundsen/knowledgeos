@@ -6,7 +6,7 @@ Knowledge OS is a local-first environment for turning reading into durable, usab
 
 [Using Knowledge OS](docs/using-knowledge-os.md) · [Assistant and MCP](docs/assistant-and-mcp.md) · [Development](docs/development.md) · [Documentation index](docs/README.md)
 
-**Status:** early private build · Windows x64, unsigned · local-first · no cloud account · no auto-update. The long-term goal is an open-source, cross-platform system; the current repository is still a private evaluation build.
+**Status:** public source release · Windows x64, unsigned · local-first · no cloud account · no auto-update. Knowledge OS is released under the MIT License; the long-term goal is a cross-platform system.
 
 ![The Knowledge OS workspace: a library tree, a highlighted source document, and the assistant](docs/screenshots/knowledge-os-workspace.jpg)
 
@@ -86,8 +86,10 @@ That requires more than a chat model. It requires a library with provenance, a r
 
 ## Status and limits
 
-This is an early private build, not a finished product or a public open-source release. The Windows installer is x64-only and unsigned, so SmartScreen may warn. There is no auto-update channel. The app stores model settings locally, including the provider key in plain JSON; protect the app data directory like any other credential store. When a model is connected, the content you send is handled by that provider.
+This is an early build, not a finished product. The Windows installer is x64-only and unsigned, so SmartScreen may warn. There is no auto-update channel. The app stores model settings locally, including the provider key in plain JSON; protect the app data directory like any other credential store. When a model is connected, the content you send is handled by that provider.
 
-No public license has been chosen yet. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## License
+
+MIT. See [LICENSE](LICENSE) for the full text. Bundled third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 For the current Windows build, see [GitHub Releases](https://github.com/andreasamundsen/knowledgeos/releases). To run from source, start with [Install](docs/install.md) or [Development](docs/development.md).

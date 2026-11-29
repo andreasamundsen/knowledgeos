@@ -13,7 +13,8 @@ Knowledge OS is a local-first environment for turning reading into durable, usab
 ## Around the repository
 
 - [README](../README.md) — what Knowledge OS is and where it is going.
+- [License](../LICENSE) — MIT.
 - [Third-party notices](../THIRD_PARTY_NOTICES.md) — Muya, MarkText, and other bundled dependencies.
 - [GitHub Releases](https://github.com/andreasamundsen/knowledgeos/releases) — current Windows tester builds.
 
-The repository is still a private evaluation build. There is no public license yet, and the Windows installer is unsigned.
+The repository is public under the MIT License. The Windows installer is unsigned; see the repository [LICENSE](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md).

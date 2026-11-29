@@ -195,7 +195,7 @@ When packaging, inspect the production ASAR and server bundle for the changed re
 
 ## Current limits
 
-- The repository is private and the package is currently `UNLICENSED`. The README describes a future open-source direction, not a public license that exists today.
+- The repository is public under the MIT License. The Windows installer remains unsigned.
 - Windows x64 is the packaging target. The Vite UI can be developed elsewhere, but the desktop installer and native menus are Windows-specific.
 - The build is unsigned; SmartScreen may warn. There is no code signing, auto-update, or hosted update feed.
 - Muya is pinned to `0.2.0`, a version whose upstream API is still changing. Upgrade it deliberately and rerun the editor round-trip, conflict, extraction, and attachment checks.
