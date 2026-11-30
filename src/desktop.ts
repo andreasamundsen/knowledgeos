@@ -20,6 +20,7 @@ export type DesktopCommand =
   | "new-document"
   | "new-card"
   | "delete"
+  | "delete-card"
   | "extract"
   | "set-title"
   | "search"

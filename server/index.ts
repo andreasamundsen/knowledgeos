@@ -26,6 +26,7 @@ import { runDocumentAgent } from "./agent/run";
 import { AgentWrites } from "./agent/writes";
 import { AgentCardWrites, validateCardSource } from "./agent/card-writes";
 import { CardDraftError, draftCards } from "./agent/card-drafts";
+import { buildExtractCardContext } from "./agent/card-context";
 import { COLLECTION_ROOT_ID, documentTitle } from "../src/data";
 import { EditHistory } from "./edits";
 import { CardConflictError, CardStore } from "./cards";
@@ -784,6 +785,126 @@ app.post("/api/cards/draft", async (request: Request, response: Response, next: 
       sourceId: source.id,
       baseRevision: source.revision,
       quote,
+      cards: drafts,
+    });
+    broadcast();
+    response.status(201).json({
+      source: {
+        id: result.source.id,
+        label: documentTitle(result.source, "Untitled"),
+        revision: result.source.revision,
+      },
+      cards: result.cards,
+      batch: result.batch,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error instanceof CardDraftError) {
+      response.status(422).json({ error: "card_draft_failed", message: error.message });
+      return;
+    }
+    if (
+      error instanceof ConflictError ||
+      error instanceof NotFoundError ||
+      error instanceof ValidationError
+    ) {
+      next(error);
+      return;
+    }
+    response.status(502).json({
+      error: "card_draft_failed",
+      message:
+        error instanceof Error
+          ? `The model could not draft cards: ${error.message}`
+          : "The model could not draft cards.",
+    });
+  }
+});
+
+app.post("/api/cards/extract", async (request: Request, response: Response, next: NextFunction) => {
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const sourceId = typeof body.sourceId === "string" ? body.sourceId.trim() : "";
+  const baseRevision =
+    typeof body.baseRevision === "string" ? body.baseRevision.trim() : "";
+
+  if (!sourceId || !baseRevision) {
+    response.status(400).json({
+      error: "validation_error",
+      message: "A source and current revision are required.",
+    });
+    return;
+  }
+
+  let source: StoredDoc;
+  try {
+    const found = await store.get(sourceId);
+    if (!found) throw new NotFoundError(`Document not found: ${sourceId}`);
+    if (found.revision !== baseRevision) throw new ConflictError(found);
+    source = found;
+  } catch (error) {
+    next(error);
+    return;
+  }
+
+  const config = readLlmConfig();
+  if (!config) {
+    response.status(400).json({
+      error: "model_not_configured",
+      message: "Connect a tool-capable model before making cards.",
+    });
+    return;
+  }
+
+  try {
+    await assertToolCapable(config);
+  } catch (error) {
+    response.status(400).json({
+      error: "model_tools_unsupported",
+      message:
+        error instanceof Error
+          ? error.message
+          : "This model does not support tool calling. Connect a tool-capable model.",
+    });
+    return;
+  }
+
+  const controller = new AbortController();
+  response.on("close", () => {
+    if (!response.writableEnded) controller.abort();
+  });
+
+  try {
+    const [docs, cards, highlights] = await Promise.all([
+      store.list(),
+      cardStore.list(),
+      highlightStore.list(),
+    ]);
+    const context = buildExtractCardContext(source, docs, cards, highlights);
+    const drafts = await draftCards({
+      config,
+      quote: source.content,
+      sourceLabel: documentTitle(source, "Untitled"),
+      context: context || undefined,
+      allowEmpty: true,
+      signal: controller.signal,
+    });
+
+    if (drafts.length === 0) {
+      response.status(200).json({
+        source: {
+          id: source.id,
+          label: documentTitle(source, "Untitled"),
+          revision: source.revision,
+        },
+        cards: [],
+        batch: null,
+      });
+      return;
+    }
+
+    const result = await agentCardWrites.createFromDocument({
+      sourceId: source.id,
+      baseRevision: source.revision,
       cards: drafts,
     });
     broadcast();

@@ -13,6 +13,12 @@ export interface CardWriteInput {
   cards: CardInput[];
 }
 
+export interface CardDocumentWriteInput {
+  sourceId: string;
+  baseRevision: string;
+  cards: CardInput[];
+}
+
 export interface CardWriteResult {
   source: StoredDoc;
   cards: Card[];
@@ -57,6 +63,26 @@ export class AgentCardWrites {
     if (!source) throw new NotFoundError(`Document not found: ${input.sourceId}`);
     const quote = validateCardSource(source, input.baseRevision, input.quote);
 
+    return this.persist(source, input.cards, quote);
+  }
+
+  /**
+   * Create cards for an entire document, used when an extract is processed as
+   * a whole. The document revision is still checked, but there is no selected
+   * quote to validate: the extract itself is the card source.
+   */
+  async createFromDocument(input: CardDocumentWriteInput): Promise<CardWriteResult> {
+    const source = await this.store.get(input.sourceId);
+    if (!source) throw new NotFoundError(`Document not found: ${input.sourceId}`);
+    if (input.baseRevision !== source.revision) throw new ConflictError(source);
+    return this.persist(source, input.cards, source.content);
+  }
+
+  private async persist(
+    source: StoredDoc,
+    inputs: CardInput[],
+    quote: string,
+  ): Promise<CardWriteResult> {
     const label = documentTitle(source, "Untitled");
     const cards = await this.cards.createMany(
       {
@@ -65,7 +91,7 @@ export class AgentCardWrites {
         revision: source.revision,
         quote,
       },
-      input.cards,
+      inputs,
     );
 
     let batch: CardBatchRecord;

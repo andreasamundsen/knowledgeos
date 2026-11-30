@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CARD_BATCH_LIMIT } from "../../src/cards";
 import { BundleStore, ConflictError, ValidationError } from "../store";
 import { CardStore } from "../cards";
 import { CardEditHistory } from "../card-edits";
@@ -108,7 +107,35 @@ describe("AgentCardWrites", () => {
     expect(await cards.list()).toHaveLength(1);
   });
 
-  it("accepts a 23-card batch and rejects only beyond the shared limit", async () => {
+  it("creates cards from an entire document without requiring a quote", async () => {
+    const source = await store.create({
+      title: "Extract",
+      content: "The whole extract is the card source.",
+    });
+
+    const result = await writes.createFromDocument({
+      sourceId: source.id,
+      baseRevision: source.revision,
+      cards: [
+        { question: "What is the card source?", answer: "The whole extract." },
+      ],
+    });
+
+    expect(result.cards).toHaveLength(1);
+    expect(result.cards[0].parentId).toBe(source.id);
+    expect(result.batch.cardIds).toHaveLength(1);
+    expect(await cards.list()).toHaveLength(1);
+
+    await expect(
+      writes.createFromDocument({
+        sourceId: source.id,
+        baseRevision: "stale",
+        cards: [{ question: "A stale question?", answer: "No." }],
+      }),
+    ).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it("accepts a large batch without imposing a fixed card limit", async () => {
     const source = await store.create({
       title: "Large source",
       content: "A single claim worth testing.",
@@ -132,28 +159,13 @@ describe("AgentCardWrites", () => {
         sourceId: source.id,
         baseRevision: source.revision,
         quote: "A single claim worth testing.",
-        cards: cardInputs(23),
+        cards: cardInputs(40),
       },
       context,
     );
 
     expect(result.ok).toBe(true);
-    expect(result.summary).toBe("Made 23 cards");
-    expect(await cards.list()).toHaveLength(23);
-
-    const rejected = await executeAgentTool(
-      "create_cards",
-      {
-        sourceId: source.id,
-        baseRevision: source.revision,
-        quote: "A single claim worth testing.",
-        cards: cardInputs(CARD_BATCH_LIMIT + 1),
-      },
-      context,
-    );
-
-    expect(rejected.ok).toBe(false);
-    expect(rejected.content).toContain(`at most ${CARD_BATCH_LIMIT} cards`);
-    expect(await cards.list()).toHaveLength(23);
+    expect(result.summary).toBe("Made 40 cards");
+    expect(await cards.list()).toHaveLength(40);
   });
 });

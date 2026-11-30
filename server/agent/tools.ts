@@ -1,5 +1,4 @@
 import { buildDocumentTree, documentTitle, type DocKind } from "../../src/data";
-import { CARD_BATCH_LIMIT } from "../../src/cards";
 import type { ChatCitation } from "../librarian/answer";
 import type { LlmTool } from "../librarian/model";
 import type { ReviewQueue } from "../../src/review";
@@ -335,9 +334,7 @@ export const AGENT_WRITE_TOOLS: LlmTool[] = [
     function: {
       name: "create_cards",
       description:
-        "Create review cards (question and answer pairs) from one exact, unique passage in a document. The source is not modified. Use this only when the user asks for cards or flashcards; keep each answer grounded in the passage, and create at most " +
-        CARD_BATCH_LIMIT +
-        " cards per call.",
+        "Create review cards (question and answer pairs) from one exact, unique passage in a document. The source is not modified. Use this only when the user asks for cards or flashcards. Keep each answer grounded in the passage, make one testable idea per card, and let the material decide how many cards to create; there is no fixed target.",
       parameters: {
         type: "object",
         properties: {
@@ -358,8 +355,8 @@ export const AGENT_WRITE_TOOLS: LlmTool[] = [
           cards: {
             type: "array",
             minItems: 1,
-            maxItems: CARD_BATCH_LIMIT,
-            description: "Question and answer pairs grounded in the quote.",
+            description:
+              "Question and answer pairs grounded in the quote. Return as many as the passage warrants; there is no fixed card count.",
             items: {
               type: "object",
               properties: {
@@ -445,6 +442,10 @@ export async function executeAgentTool(
         const limit = integerArg(args.limit, 50, 1, 100);
         const documents = context.docs.slice(0, limit).map((doc) => {
           const label = labelFor(doc);
+          const parentId = doc.parentId ?? null;
+          const parent = parentId
+            ? context.docs.find((candidate) => candidate.id === parentId)
+            : undefined;
           return {
             id: doc.id,
             label,
@@ -453,7 +454,8 @@ export async function executeAgentTool(
             updatedAt: doc.updatedAt,
             revision: doc.revision,
             chars: doc.content.length,
-            sourceId: doc.source?.id ?? null,
+            parentId,
+            parentLabel: parent ? labelFor(parent) : null,
             active: doc.id === context.activeDocId,
           };
         });
@@ -687,11 +689,6 @@ export async function executeAgentTool(
         const quote = exactArg(args.quote, "quote", MAX_WRITE_CHARS);
         if (!Array.isArray(args.cards) || args.cards.length === 0) {
           throw new ValidationError("At least one card is required.");
-        }
-        if (args.cards.length > CARD_BATCH_LIMIT) {
-          throw new ValidationError(
-            `Create at most ${CARD_BATCH_LIMIT} cards at a time.`,
-          );
         }
         const inputs = args.cards.map((raw, index) => {
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) {

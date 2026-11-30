@@ -1,7 +1,6 @@
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StoredDoc } from "../store";
-import { CARD_BATCH_LIMIT } from "../../src/cards";
 import { LibraryIndex } from "../librarian/retrieval";
 import {
   AGENT_READ_TOOLS,
@@ -84,7 +83,8 @@ describe("document tools", () => {
     const cardParameters = cardTool?.function.parameters as
       | { properties?: { cards?: { maxItems?: number } } }
       | undefined;
-    expect(cardParameters?.properties?.cards?.maxItems).toBe(CARD_BATCH_LIMIT);
+    expect(cardParameters?.properties?.cards?.maxItems).toBeUndefined();
+    expect(cardTool?.function.description).toContain("no fixed target");
     expect(JSON.stringify(AGENT_TOOLS)).not.toMatch(/delete_document|file_path|write_file/);
   });
 
@@ -123,6 +123,27 @@ describe("document tools", () => {
     expect(rejected.ok).toBe(false);
     expect(rejected.content).toContain("not_found");
     expect(rejected.content).not.toContain("outside.md contents");
+  });
+
+  it("lists navigation parents instead of the legacy source link", async () => {
+    const parent = doc({ id: "doc_parent", title: "Parent article", kind: "Note" });
+    const extract = doc({
+      id: "doc_extract",
+      title: "Extract",
+      kind: "Topic",
+      parentId: parent.id,
+    });
+    const result = await executeAgentTool("list_documents", {}, context([parent, extract]));
+    expect(result.ok).toBe(true);
+    const payload = JSON.parse(result.content) as {
+      documents: Array<Record<string, unknown>>;
+    };
+    const listed = payload.documents.find((item) => item.id === "doc_extract");
+    expect(listed).toMatchObject({
+      parentId: "doc_parent",
+      parentLabel: "Parent article",
+    });
+    expect(listed).not.toHaveProperty("sourceId");
   });
 
   it("reads the due-topic queue without advancing it", async () => {
@@ -186,6 +207,7 @@ describe("agent prompt", () => {
     expect(messages[0].content).toContain("create_cards");
     expect(messages[0].content).toContain("read_skill");
     expect(messages[0].content).toContain("doc_spaced_repetition");
+    expect(messages[0].content).toContain("read its parent before making context-dependent claims or cards");
     expect(messages.some((message) => message.role === "user")).toBe(true);
   });
 

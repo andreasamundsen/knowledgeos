@@ -26,6 +26,7 @@ import {
   disconnectModel,
   draftCards,
   extractDocument,
+  generateExtractCards,
   getCardQueue,
   getCollection,
   getDocument,
@@ -211,7 +212,7 @@ interface ReviewCardDraft {
 }
 
 interface CardDraftNotice {
-  batchId: string;
+  batchId: string | null;
   count: number;
   sourceLabel: string;
 }
@@ -1298,6 +1299,11 @@ export default function App() {
     openedReviewTopics.current.clear();
     reviewedCards.current.clear();
     try {
+      const [documentSaved, cardSaved] = await Promise.all([
+        flushPendingRef.current(),
+        flushCardEditorRef.current(),
+      ]);
+      if (!documentSaved || !cardSaved) return;
       const [topics, cardsQueue] = await Promise.all([
         getReviewQueue(),
         getCardQueue(),
@@ -1420,11 +1426,6 @@ export default function App() {
   const handleCardChanged = useCallback(() => {
     void refreshCardCount();
   }, [refreshCardCount]);
-
-  const requestCardDelete = useCallback((card: Card) => {
-    setBulkDelete({ keys: [`card:${card.id}`] });
-    setBulkDeleteError(null);
-  }, []);
 
   const revealCard = useCallback(() => {
     if (!cardItem || cardRevealed) return;
@@ -3294,8 +3295,78 @@ export default function App() {
     refreshCardCount,
   ]);
 
+  const makeCardsFromExtract = useCallback(async () => {
+    if (
+      !activeDoc ||
+      activeDoc.kind !== "Topic" ||
+      !activeDoc.parentId ||
+      extracting ||
+      cardDrafting
+    ) {
+      return;
+    }
+    if (!modelStatus?.connected) {
+      openModelSettings();
+      return;
+    }
+
+    const sourceId = activeDoc.id;
+    setCardDrafting(true);
+    setCardDraftError(null);
+    try {
+      const saved = await flushPending();
+      if (!saved) {
+        setCardDraftError("Could not save the extract before making cards.");
+        return;
+      }
+      const fresh = await getDocument(sourceId);
+      if (!fresh.revision) {
+        setCardDraftError("The extract has no current revision. Reload it and try again.");
+        return;
+      }
+      const result = await generateExtractCards({
+        sourceId,
+        baseRevision: fresh.revision,
+      });
+      setServiceOnline(true);
+      setCardDraftNotice({
+        batchId: result.batch?.id ?? null,
+        count: result.cards.length,
+        sourceLabel: result.source.label,
+      });
+      await refreshCardCount();
+      if (result.cards.length > 0) expandDocumentPath(sourceId);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setServiceOnline(true);
+        if (error.payload.document) {
+          setExternalDoc(error.payload.document);
+          setSaveState("conflict");
+        }
+        setCardDraftError("The extract changed on disk. Reload it before making cards.");
+      } else {
+        if (error instanceof ApiError) setServiceOnline(true);
+        else setServiceOnline(false);
+        setCardDraftError(
+          error instanceof Error ? error.message : "Could not make cards from this extract.",
+        );
+      }
+    } finally {
+      setCardDrafting(false);
+    }
+  }, [
+    activeDoc,
+    cardDrafting,
+    expandDocumentPath,
+    extracting,
+    flushPending,
+    modelStatus?.connected,
+    openModelSettings,
+    refreshCardCount,
+  ]);
+
   const undoCardDraft = useCallback(async () => {
-    if (!cardDraftNotice || undoingCardDraft) return;
+    if (!cardDraftNotice?.batchId || undoingCardDraft) return;
     setUndoingCardDraft(true);
     setCardDraftError(null);
     try {
@@ -3477,6 +3548,12 @@ export default function App() {
               if (doc) {
                 setDocMenu(null);
                 setBulkDelete({ keys: [`document:${doc.id}`] });
+                setBulkDeleteError(null);
+              }
+              break;
+            case "delete-card":
+              if (card) {
+                setBulkDelete({ keys: [`card:${card.id}`] });
                 setBulkDeleteError(null);
               }
               break;
@@ -4025,8 +4102,18 @@ export default function App() {
                   </div>
                 </div>
                 <div className="stage-top-right">
-                  <button type="button" className="review-exit" onClick={exitCards}>
-                    Exit card
+                  <button
+                    type="button"
+                    className="review-open"
+                    onClick={() => void startReview()}
+                    disabled={reviewBusy}
+                    title="Review due topics and cards. Topics advance their fixed schedule; cards use FSRS grades."
+                  >
+                    <Icon name="clock" size={13} />
+                    <span>Review</span>
+                    {reviewDueTotal > 0 && (
+                      <span className="review-count">{reviewDueTotal}</span>
+                    )}
                   </button>
                   {!panels.right && (
                     <button
@@ -4052,7 +4139,6 @@ export default function App() {
                 newCardParentId={newCardParent}
                 onNewCardOpened={handleNewCardOpened}
                 focusCardId={focusCardId}
-                onRequestDelete={requestCardDelete}
               />
             </div>
 
@@ -4717,6 +4803,18 @@ export default function App() {
                 </div>
 
                 <div className="stage-top-right">
+                  {mode === "write" && activeDoc.kind === "Topic" && activeDoc.parentId && (
+                    <button
+                      type="button"
+                      className="review-open extract-cards-action"
+                      onClick={() => void makeCardsFromExtract()}
+                      disabled={cardDrafting || extracting}
+                      title="Ask the model to turn this extract into review cards. The material decides the card count."
+                    >
+                      <Icon name="spark" size={13} />
+                      <span>{cardDrafting ? "Making cards…" : "Make cards"}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="review-open"
@@ -5154,17 +5252,20 @@ export default function App() {
       {cardDraftNotice && !cardDraftError && (
         <div className="card-toast" role="status" title={cardDraftNotice.sourceLabel}>
           <span>
-            Made {cardDraftNotice.count} card{cardDraftNotice.count === 1 ? "" : "s"} from this
-            passage.
+            {cardDraftNotice.count > 0
+              ? `Made ${cardDraftNotice.count} card${cardDraftNotice.count === 1 ? "" : "s"} from this source.`
+              : "No testable claims found in this extract."}
           </span>
-          <button
-            type="button"
-            className="card-toast-link"
-            onClick={() => void undoCardDraft()}
-            disabled={undoingCardDraft}
-          >
-            {undoingCardDraft ? "Undoing…" : "Undo"}
-          </button>
+          {cardDraftNotice.batchId && (
+            <button
+              type="button"
+              className="card-toast-link"
+              onClick={() => void undoCardDraft()}
+              disabled={undoingCardDraft}
+            >
+              {undoingCardDraft ? "Undoing…" : "Undo"}
+            </button>
+          )}
           <button
             type="button"
             className="card-toast-dismiss"

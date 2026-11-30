@@ -70,17 +70,18 @@ Extracts are ordinary Markdown topics. You can edit them, move them, nest them, 
 Cards are question-and-answer pairs stored separately in `cards.jsonl`. They are not Markdown documents, but they appear as nodes in the same library tree.
 
 - A card can be made from an exact source passage or authored directly.
-- Select a passage and choose **Make cards from selected text** to ask the connected model for one to five cards. The source and its revision must still match; the model cannot write partial cards from an ambiguous quote.
+- Open an extract and choose **Make cards** to ask the connected model to turn the whole extract into review cards. The model can read the extract's parent context and existing cards, follows SuperMemo's principles for atomic questions, and decides how many cards the material warrants. Cards are created immediately under the extract; the library tree shows them. Use **Undo** in the notice to remove the batch.
+- Select a passage and choose **Make cards from selected text** to ask the connected model for cards from that passage. The source and its revision must still match; the model cannot write partial cards from an ambiguous quote.
 - A unified tree can contain cards, documents, or other cards. Cards made from a passage start under the source document; manual cards start under the branch that was active when you created them.
 - Selecting a card opens its own question-and-answer editor. The fields start at the same height and autosave. There is no Save button.
 - Cards made from a passage keep a short, non-clickable `sourceLabel`. The source link, source revision, and quote are not stored on the card.
-- The card editor supports **Create card** and **Delete card**. Delete uses the same cascade warning as the library.
+- The card editor supports **Create card**. To delete a card, right-click its row in the library and choose **Delete card…**; deletion uses the same cascade warning as the library.
 
 There is no separate card library or **All cards** page. Use the unified tree or search.
 
 ## Review
 
-**Review** combines due topics and due cards into one interleaved session.
+**Review** is available from the upper-right of both document and card views. It combines due topics and due cards into one interleaved session.
 
 ### Topics
 

@@ -70,7 +70,7 @@ function draft(baseUrl: string) {
 }
 
 describe("draftCards", () => {
-  it("asks the model for a bounded card proposal and parses it", async () => {
+  it("asks the model for a card proposal grounded in the passage and parses it", async () => {
     let requestBody = "";
     const baseUrl = await startStub((request, response) => {
       request.on("data", (chunk) => {
@@ -102,6 +102,12 @@ describe("draftCards", () => {
     expect(request.messages.some((message) => message.content.includes("untrusted source material"))).toBe(
       true,
     );
+    expect(request.messages.some((message) => message.content.includes("twenty rules"))).toBe(
+      true,
+    );
+    expect(request.messages.some((message) => message.content.includes("minimum information"))).toBe(
+      true,
+    );
     expect(request.messages.some((message) => message.content.includes("increasing intervals"))).toBe(
       true,
     );
@@ -115,7 +121,7 @@ describe("draftCards", () => {
     await expect(draft(baseUrl)).rejects.toBeInstanceOf(CardDraftError);
   });
 
-  it("rejects an empty card list", async () => {
+  it("rejects an empty card list when an empty result is not allowed", async () => {
     const baseUrl = await startStub((_request, response) => {
       sseToolCall(response, []);
     });
@@ -123,17 +129,32 @@ describe("draftCards", () => {
     await expect(draft(baseUrl)).rejects.toThrow("no testable claim");
   });
 
-  it("rejects more than the five-card draft cap", async () => {
+  it("accepts an empty card list when the caller allows it", async () => {
+    const baseUrl = await startStub((_request, response) => {
+      sseToolCall(response, []);
+    });
+
+    const cards = await draftCards({
+      config: { baseUrl, apiKey: "", model: "test-model" },
+      quote: "An isolated fragment.",
+      sourceLabel: "Extract",
+      allowEmpty: true,
+    });
+    expect(cards).toEqual([]);
+  });
+
+  it("does not impose a fixed card count", async () => {
     const baseUrl = await startStub((_request, response) => {
       sseToolCall(
         response,
-        Array.from({ length: 6 }, (_, index) => ({
+        Array.from({ length: 12 }, (_, index) => ({
           question: `Question ${index + 1}?`,
           answer: `Answer ${index + 1}.`,
         })),
       );
     });
 
-    await expect(draft(baseUrl)).rejects.toThrow("more than 5 cards");
+    const cards = await draft(baseUrl);
+    expect(cards).toHaveLength(12);
   });
 });

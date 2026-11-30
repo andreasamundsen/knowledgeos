@@ -1,6 +1,6 @@
 {
   "name": "knowledge-os",
-  "version": "0.1.23",
+  "version": "0.1.25",
   "description": "A local-first knowledge workspace for reading, extraction, and spaced review.",
   "productName": "Knowledge OS",
   "author": "Andreas Amundsen",

@@ -63,17 +63,25 @@ describe("desktop context menus", () => {
     expect(items.some((item) => item.command === "extract")).toBe(false);
   });
 
-  it("builds a card-row menu with creation actions", () => {
-    const items = buildContextMenu({ kind: "library-card" }, "win32");
+  it("adds deletion only to a real card row, not the collection root", () => {
+    const cardItems = buildContextMenu(
+      { kind: "library-card", cardId: "card_1" },
+      "win32",
+    );
     expect(
-      items.map((item) =>
+      cardItems.map((item) =>
         item.type === "separator" ? "separator" : (item.label ?? item.role),
       ),
     ).toEqual([
       "Create new document",
       "Create new card",
+      "separator",
+      "Delete card…",
     ]);
-    expect(items.some((item) => item.label === "Open card")).toBe(false);
+    expect(cardItems.some((item) => item.label === "Open card")).toBe(false);
+
+    const rootItems = buildContextMenu({ kind: "library-card" }, "win32");
+    expect(rootItems.some((item) => item.command === "delete-card")).toBe(false);
   });
 
   it("only offers extraction for a document selection", () => {

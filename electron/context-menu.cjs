@@ -66,6 +66,10 @@ function buildContextMenu(payload, platform = process.platform) {
   if (payload.kind === "library-card") {
     items.push(command("Create new document", "new-document"));
     items.push(command("Create new card", "new-card"));
+    if (payload.cardId) {
+      items.push(separator);
+      items.push(command("Delete card…", "delete-card"));
+    }
     return items;
   }
 

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createCard,
-  deleteCard,
   listCards,
   undoCardBatch,
   updateCard,
@@ -15,7 +14,6 @@ interface CardEditorProps {
   focusCardId?: string | null;
   onExitEdit?: () => void;
   onRegisterFlush?: (flush: (() => Promise<boolean>) | null) => void;
-  onRequestDelete?: (card: Card) => void;
 }
 
 interface CardDraft {
@@ -49,7 +47,6 @@ export function CardEditor({
   focusCardId,
   onExitEdit,
   onRegisterFlush,
-  onRequestDelete,
 }: CardEditorProps) {
   const [cards, setCards] = useState<Card[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,9 +57,6 @@ export function CardEditor({
   const draftSavePromise = useRef<Promise<boolean> | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Card | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
 
   const updateDraft = useCallback((next: CardDraft | null) => {
@@ -274,25 +268,6 @@ export function CardEditor({
     [updateDraft],
   );
 
-  const confirmDelete = useCallback(async () => {
-    if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await deleteCard(deleteTarget.id, deleteTarget.revision);
-      setCards((previous) => previous.filter((card) => card.id !== deleteTarget.id));
-      setDeleteTarget(null);
-      updateDraft(null);
-      setNotice(null);
-      onChanged();
-      onExitEdit?.();
-    } catch (caught) {
-      setDeleteError(errorMessage(caught, "Could not delete this card."));
-    } finally {
-      setDeleting(false);
-    }
-  }, [deleteTarget, deleting, onChanged, onExitEdit, updateDraft]);
-
   const undoCreate = useCallback(async () => {
     if (!notice?.batchId || undoing) return;
     setUndoing(true);
@@ -356,24 +331,6 @@ export function CardEditor({
       )}
 
       <div className="card-editor-actions">
-        {draft.id && (
-          <button
-            type="button"
-            className="card-editor-delete"
-            onClick={() => {
-              const card = cards.find((candidate) => candidate.id === draft.id);
-              if (!card) return;
-              if (onRequestDelete) {
-                onRequestDelete(card);
-                return;
-              }
-              setDeleteError(null);
-              setDeleteTarget(card);
-            }}
-          >
-            Delete card
-          </button>
-        )}
         {draft.id ? (
           <span
             className={`card-editor-save-state${formError ? " is-error" : ""}`}
@@ -431,55 +388,6 @@ export function CardEditor({
           <button type="button" className="card-library-new" onClick={onExitEdit}>
             Back to library
           </button>
-        </div>
-      )}
-
-      {deleteTarget && (
-        <div className="dialog-backdrop" role="presentation">
-          <div
-            className="delete-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="card-delete-title"
-            aria-describedby="card-delete-description"
-          >
-            <div className="delete-dialog-head">
-              <div>
-                <h2 id="card-delete-title">Delete card?</h2>
-                <p className="delete-dialog-name">{deleteTarget.question}</p>
-              </div>
-            </div>
-            <p className="delete-dialog-description" id="card-delete-description">
-              This removes the card and its review schedule. No documents are
-              changed. This cannot be undone.
-            </p>
-            {deleteError && (
-              <p className="delete-dialog-error" role="alert">
-                {deleteError}
-              </p>
-            )}
-            <div className="delete-dialog-actions">
-              <button
-                type="button"
-                className="dialog-cancel"
-                onClick={() => {
-                  setDeleteTarget(null);
-                  setDeleteError(null);
-                }}
-                disabled={deleting}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="dialog-delete"
-                onClick={() => void confirmDelete()}
-                disabled={deleting}
-              >
-                {deleting ? "Deleting…" : "Delete card"}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

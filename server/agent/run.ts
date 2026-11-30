@@ -201,7 +201,8 @@ export function buildAgentMessages(
     ? `\n\nThe user currently has this document open: ${JSON.stringify({
         id: activeDoc.id,
         label: documentTitle(activeDoc, "Untitled"),
-      })}. If the user says "this document", "the open note", or similar, use read_document with that ID.`
+        parentId: activeDoc.parentId ?? null,
+      })}. If the user says "this document", "the open note", or similar, use read_document with that ID. If the active document has a parentId, it is an extract or nested item: read its parent before making context-dependent claims or cards. The parent helps interpret the item, but the item remains the evidence to cite.`
     : "";
 
   const memory = project?.memory.trim().slice(0, PROJECT_LIMITS.memoryChars) ?? "";

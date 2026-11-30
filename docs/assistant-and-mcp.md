@@ -61,7 +61,7 @@ The assistant receives your question and recent chat history, not the whole libr
 | `append_to_document` | Append Markdown after the current body |
 | `replace_in_document` | Replace one exact, unique passage |
 | `extract_topic` | Extract one exact, unique passage into a child Topic |
-| `create_cards` | Create up to 30 cards from one exact, unique source passage |
+| `create_cards` | Create review cards from one exact, unique source passage; the model decides how many |
 
 The agent has no delete, project-mutation, review-mutation, settings, path, filesystem, shell, browser, or network tools. It cannot open a file by path or reach outside the configured bundle.
 
@@ -72,12 +72,12 @@ Writes are direct: there is no approval modal or diff viewer. The system prompt 
 - `append_to_document` and `replace_in_document` require the document's current `baseRevision`. A stale revision returns a conflict instead of overwriting newer text.
 - `replace_in_document` matches `oldText` literally and requires exactly one occurrence.
 - `extract_topic` requires the source revision and an exact, unique quote. It creates an untitled Topic child and writes its selector to the parent-owned `highlights.jsonl` sidecar; the source is unchanged.
-- `create_cards` uses the same revision and exact-quote gate. It writes question-and-answer cards to `cards.jsonl` with a plain source label. It does not modify the source. One call accepts up to 30 cards; larger requests are split into separate batches.
+- `create_cards` uses the same revision and exact-quote gate. It writes question-and-answer cards to `cards.jsonl` with a plain source label. It does not modify the source. There is no fixed card-count cap; the material and the passage you choose determine how many cards are proposed.
 - Before every document write, the previous body is stored under `.runtime/edits/`. Extractions and card batches have no previous body.
 - The transcript shows a compact edit card with **Open** and **Undo**. Card batches have **Undo** only. Undo refuses if the document changed after the edit. Undoing an extraction removes the unchanged child; undoing a card batch removes its cards.
 - The agent is bounded to eight model steps and twelve tool calls, and truncates large tool results before returning them.
 
-A normal answer may use no tools. That is a general answer, not a disguised library lookup. Library evidence is fetched only when the model asks for it. Answers that use tool results show each call in a trace and source chips for citations the answer actually uses. **Stop** cancels an in-flight request. The open document contributes only its ID and label to the system prompt; its body is read only if the model calls `read_document`.
+A normal answer may use no tools. That is a general answer, not a disguised library lookup. Library evidence is fetched only when the model asks for it. Answers that use tool results show each call in a trace and source chips for citations the answer actually uses. **Stop** cancels an in-flight request. The open document contributes its ID, label, and navigation parent ID to the system prompt; its body is read only if the model calls `read_document`. When the open item is an extract, the assistant is told to read its parent before making context-dependent claims or cards.
 
 ## Read-only MCP
 

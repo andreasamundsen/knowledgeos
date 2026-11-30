@@ -67,7 +67,7 @@ The assistant rail runs a separate, bounded agent loop inside the API process. I
 | `append_to_document` | `id`, `baseRevision`, `content` | updated revision, edit ID |
 | `replace_in_document` | `id`, `baseRevision`, exact `oldText`, `newText` | updated revision, edit ID |
 | `extract_topic` | `sourceId`, `baseRevision`, exact `quote`, optional `heading`, `title` | new child ID, revision, edit ID |
-| `create_cards` | `sourceId`, `baseRevision`, exact `quote`, `cards[]` of `question`/`answer` (up to 30 cards) | card batch ID, card IDs, revision |
+| `create_cards` | `sourceId`, `baseRevision`, exact `quote`, `cards[]` of `question`/`answer`; model-decided count | card batch ID, card IDs, revision |
 
 The loop caps at eight model steps and twelve tool calls. Model connection first tests a text completion and then a tool-call probe. The probe normally forces the probe function; if a thinking-mode endpoint rejects a forced `tool_choice`, it retries once without forcing the choice. If the endpoint rejects function tools unless reasoning is disabled, it retries with `reasoning_effort: "none"` and uses that setting for agent tool calls. It still requires a structured function call. A model that cannot return one is rejected. A saved or environment-configured model that was not verified in this process is probed on the first chat. The chat requires a connected model. Tool calls are streamed to the renderer as start/result events and rendered as a visible trace. Successful writes also emit an `edit` event, rendered as a card with **Open** and **Undo**; card creation emits an `edit` with `target: "cards"` and only **Undo**.
 

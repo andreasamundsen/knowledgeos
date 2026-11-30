@@ -129,6 +129,7 @@ PATCH /api/cards/:id          { question?, answer?, baseRevision }
 DELETE /api/cards/:id         { baseRevision }
 GET   /api/cards/queue
 POST  /api/cards/draft
+POST  /api/cards/extract     { sourceId, baseRevision }
 POST  /api/cards/:id/review   { grade: "again"|"hard"|"good"|"easy" }
 POST  /api/cards/batches/:id/undo
 GET   /api/project
@@ -155,7 +156,8 @@ The exact tool schemas, MCP omissions, and threat model are in [agent-tool-contr
 
 Native Electron context menus provide:
 
-- library entry actions: create a document or card, copy citation, copy the file path, reveal in File Explorer, delete;
+- document library entry actions: create a document or card, copy citation, copy the file path, reveal in File Explorer, delete;
+- card library entry actions: create a document or card, delete the card;
 - selected editor text actions: extract as topic, set as document title, make cards, search the library, copy a quote with citation, and edit actions.
 
 File actions are restricted to Markdown files inside the active bundle. The renderer never receives a general filesystem API. In a plain browser dev window, these native menus are not available.
@@ -189,7 +191,7 @@ npm test
 npm run build:desktop
 ```
 
-The suite covers the store and revision behavior, extraction matching, the sidecar, migration, review scheduling, cards and FSRS, project memory and skills, auth and origin rules, MCP, the model adapter, and agent writes. The current slice has 26 test files and 185 tests.
+The suite covers the store and revision behavior, extraction matching, the sidecar, migration, review scheduling, cards and FSRS, project memory and skills, auth and origin rules, MCP, the model adapter, card context, and agent writes. The current slice has 27 test files and 190 tests.
 
 When packaging, inspect the production ASAR and server bundle for the changed renderer and API code. Build with `publish: null`; verify no `latest.yml` or `app-update.yml` is produced. The packaged app has no auto-update path.
 

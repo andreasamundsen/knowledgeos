@@ -281,6 +281,26 @@ export async function draftCards(input: DraftCardsInput): Promise<DraftCardsResu
   });
 }
 
+export interface GenerateExtractCardsInput {
+  sourceId: string;
+  baseRevision: string;
+}
+
+export interface GenerateExtractCardsResult {
+  source: { id: string; label: string; revision: string };
+  cards: Card[];
+  batch: CardBatch | null;
+}
+
+export async function generateExtractCards(
+  input: GenerateExtractCardsInput,
+): Promise<GenerateExtractCardsResult> {
+  return request<GenerateExtractCardsResult>("/api/cards/extract", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function undoCardBatch(
   batchId: string,
 ): Promise<{ removed: number; edit: unknown }> {

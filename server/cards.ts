@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
-  CARD_BATCH_LIMIT,
   CARD_LIMITS,
   type Card,
   type CardInput,
@@ -13,7 +12,6 @@ import { NotFoundError, ValidationError } from "./store";
 
 const MAX_QUESTION = CARD_LIMITS.question;
 const MAX_ANSWER = CARD_LIMITS.answer;
-const MAX_CARDS = CARD_BATCH_LIMIT;
 
 export class CardConflictError extends Error {
   status = 409;
@@ -125,9 +123,6 @@ export class CardStore {
   ): Promise<Card[]> {
     if (!Array.isArray(inputs) || inputs.length === 0) {
       throw new ValidationError("At least one card is required.");
-    }
-    if (inputs.length > MAX_CARDS) {
-      throw new ValidationError(`Create at most ${MAX_CARDS} cards at a time.`);
     }
     const cleaned = inputs.map((input, index) => ({
       question: cleanText(input?.question, `cards[${index}].question`, MAX_QUESTION),

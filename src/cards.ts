@@ -15,13 +15,6 @@ export const CARD_LIMITS = {
   answer: 4_000,
 } as const;
 
-/**
- * Maximum cards accepted by one create_cards call. Keep the agent tool schema
- * and the server-side CardStore on the same limit; larger requests must be
- * split into separate exact-quote batches.
- */
-export const CARD_BATCH_LIMIT = 30;
-
 export type CardGrade = "again" | "hard" | "good" | "easy";
 export const CARD_GRADES: CardGrade[] = ["again", "hard", "good", "easy"];
 export const CARD_GRADE_LABELS: Record<CardGrade, string> = {
