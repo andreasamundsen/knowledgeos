@@ -729,15 +729,6 @@ kbd {
   border-radius: 8px;
 }
 
-.doc-item.is-child .doc-name {
-  color: var(--muted);
-}
-
-.doc-item.is-child .kind-dot {
-  opacity: 0.78;
-  transform: scale(0.9);
-}
-
 .kind-dot {
   flex: 0 0 auto;
   width: 6px;
@@ -819,6 +810,23 @@ kbd {
   color: var(--ink-strong);
 }
 
+.doc-item.is-processed .doc-name {
+  color: var(--faint);
+}
+
+.doc-item.is-processed:hover .doc-name {
+  color: #8d8e87;
+}
+
+.doc-item.is-processed .kind-dot {
+  opacity: 0.38;
+  filter: saturate(0.55);
+}
+
+.doc-item.is-processed.is-active .doc-name {
+  color: var(--muted);
+}
+
 .list-empty {
   display: flex;
   flex-direction: column;
@@ -879,6 +887,31 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
   border-bottom: 1px solid var(--border);
+}
+
+.doc-menu-process {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  color: var(--sage);
+  font-size: 10.5px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.doc-menu-process svg {
+  color: var(--sage);
+}
+
+.doc-menu-process:hover {
+  color: #bdd4c6;
+  background: rgba(157, 184, 167, 0.09);
 }
 
 .doc-menu-delete {

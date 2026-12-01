@@ -39,6 +39,8 @@ export interface Doc {
   hasTitle?: boolean;
   /** App-owned navigation parent. */
   parentId?: string;
+  /** Marked by the user as fully processed; excluded from review but kept in the library. */
+  processed?: boolean;
 }
 
 export interface Citation {

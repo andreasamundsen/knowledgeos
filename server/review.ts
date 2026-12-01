@@ -115,7 +115,9 @@ export class ReviewScheduler {
     return this.enqueue(async () => {
       const state = await this.sync(documents, options.persist !== false);
       const today = dateKey(this.now());
-      const eligible = documents.filter((document) => document.content.trim());
+      const eligible = documents.filter(
+        (document) => document.content.trim() && !document.processed,
+      );
       const items = eligible
         .flatMap((document): ReviewQueueItem[] => {
           const topic = state.topics[document.id];
@@ -153,6 +155,11 @@ export class ReviewScheduler {
 
   async open(document: Doc): Promise<ReviewOpenResult> {
     return this.enqueue(async () => {
+      if (document.processed) {
+        throw new ValidationError(
+          "This document is marked as processed and is not in the review queue.",
+        );
+      }
       if (!document.content.trim()) {
         throw new ValidationError("Empty topics are not scheduled for review.");
       }
@@ -224,7 +231,7 @@ export class ReviewScheduler {
     }
 
     for (const document of documents) {
-      if (!document.content.trim() || topics[document.id]) continue;
+      if (!document.content.trim() || document.processed || topics[document.id]) continue;
       topics[document.id] = {
         due: today,
         stage: 0,

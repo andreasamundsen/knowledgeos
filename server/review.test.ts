@@ -51,6 +51,45 @@ describe("ReviewScheduler", () => {
     expect(queue.nextDue).toBeNull();
   });
 
+  it("excludes processed documents from enrollment, due counts, and the queue", async () => {
+    const scheduler = await makeScheduler(() => new Date(2026, 10, 24, 10, 0, 0));
+    const ready = makeDoc("doc_ready", "Still learning this.");
+    const processed = {
+      ...makeDoc("doc_processed", "Already processed."),
+      processed: true,
+    };
+
+    const queue = await scheduler.queue([ready, processed]);
+
+    expect(queue.dueCount).toBe(1);
+    expect(queue.items.map((item) => item.document.id)).toEqual(["doc_ready"]);
+    const state = JSON.parse(await fs.readFile(scheduler.statePath, "utf8")) as {
+      topics: Record<string, unknown>;
+    };
+    expect(state.topics.doc_processed).toBeUndefined();
+    await expect(scheduler.open(processed)).rejects.toThrow(/processed/);
+  });
+
+  it("preserves the previous schedule when a processed document is returned to review", async () => {
+    let now = new Date(2026, 10, 24, 10, 0, 0);
+    const scheduler = await makeScheduler(() => now);
+    const topic = makeDoc("doc_resume", "A topic with review history.");
+
+    await scheduler.queue([topic]);
+    await scheduler.open(topic);
+    const paused = { ...topic, processed: true };
+    const hidden = await scheduler.queue([paused]);
+    expect(hidden.dueCount).toBe(0);
+    expect(hidden.nextDue).toBeNull();
+
+    now = new Date(2026, 10, 26, 10, 0, 0);
+    const resumed = await scheduler.queue([topic]);
+    expect(resumed.dueCount).toBe(1);
+    const opened = await scheduler.open(topic);
+    expect(opened.schedule.stage).toBe(2);
+    expect(opened.nextDue).toBe("2026-11-29");
+  });
+
   it("can read a queue without enrolling documents", async () => {
     const scheduler = await makeScheduler(() => new Date(2026, 10, 24, 10, 0, 0));
     const topic = makeDoc("doc_readonly", "A read-only queue read.");

@@ -75,7 +75,7 @@ Cards are question-and-answer pairs stored separately in `cards.jsonl`. They are
 - A unified tree can contain cards, documents, or other cards. Cards made from a passage start under the source document; manual cards start under the branch that was active when you created them.
 - Selecting a card opens its own question-and-answer editor. The fields start at the same height and autosave. There is no Save button.
 - Cards made from a passage keep a short, non-clickable `sourceLabel`. The source link, source revision, and quote are not stored on the card.
-- The card editor supports **Create card**. To delete a card, right-click its row in the library and choose **Delete card…**; deletion uses the same cascade warning as the library.
+- The card editor supports **Create card**. To delete a card, right-click its row in the library or open its options menu and choose **Delete card…**; deletion uses the same cascade warning as the library.
 
 There is no separate card library or **All cards** page. Use the unified tree or search.
 
@@ -85,13 +85,21 @@ There is no separate card library or **All cards** page. Use the unified tree or
 
 ### Topics
 
-Every non-empty document and extract is an independent topic. Opening a due topic automatically applies its next fixed interval. The ladder is:
+Every non-empty, unprocessed document and extract is an independent topic. Opening a due topic automatically applies its next fixed interval. The ladder is:
 
 ```text
 1, 3, 7, 16, 35, 75, 160, 340 days
 ```
 
 After 340 days, the interval repeats. Topic review has no Again/Hard/Good/Easy grades; the reading event itself is the review. A topic opens directly in the rich editor and can be edited while reviewing. The edit autosaves and does not change its schedule.
+
+### Processed documents
+
+To retire a document from scheduled review without deleting it, right-click its library row or open its options menu and choose **Mark as processed**. The document keeps its place in the tree, remains readable and editable, and its extracts and cards remain in the library and continue to review independently.
+
+Processed documents are excluded from due counts, the review queue, and next-due calculations. Their review history is preserved. Their library entry and status dot are muted so they read as retired. Opening the document from the library is passive review: it does not appear in the queue and does not change the schedule.
+
+Choose **Mark as unprocessed** to return it to review with its previous schedule and history. Processing is always manual; extracting text or making cards never marks a document processed.
 
 ### Cards
 
@@ -127,6 +135,7 @@ Open **Settings** in the library footer, then **Project context**. This is a sep
 | `Ctrl+B` | Toggle the library rail |
 | `Ctrl+Alt+B` | Toggle the assistant rail |
 | `Alt+X` | Extract the selected text into a child topic |
+| `Ctrl+Shift+Enter` | Mark or unmark the current document as processed |
 | `Ctrl+Z` | Undo the current editor or text field |
 | `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | Bold / italic / underline in the editor |

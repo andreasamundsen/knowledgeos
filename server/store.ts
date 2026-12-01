@@ -39,6 +39,7 @@ export interface UpdateInput {
   kind?: DocKind;
   content?: string;
   parentId?: string | null;
+  processed?: boolean;
   baseRevision?: string;
 }
 
@@ -400,6 +401,8 @@ export class BundleStore {
       typeof frontmatter.parentId === "string" && frontmatter.parentId.trim()
         ? frontmatter.parentId.trim()
         : undefined;
+    const processed =
+      frontmatter.processed === true || frontmatter.processed === "true";
 
     return {
       id,
@@ -414,6 +417,7 @@ export class BundleStore {
       source,
       hasTitle,
       ...(parentId ? { parentId } : {}),
+      ...(processed ? { processed: true } : {}),
       frontmatter,
     };
   }
@@ -587,6 +591,13 @@ export class BundleStore {
           frontmatter.parentId = navigationParent;
         } else {
           delete frontmatter.parentId;
+        }
+      }
+      if (input.processed !== undefined) {
+        if (input.processed === true) {
+          frontmatter.processed = true;
+        } else {
+          delete frontmatter.processed;
         }
       }
       if (typeof frontmatter.status !== "string") frontmatter.status = "draft";

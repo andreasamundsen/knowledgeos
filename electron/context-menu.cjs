@@ -30,6 +30,7 @@ function sanitizeContextPayload(raw) {
     selection:
       typeof source.selection === "string" ? source.selection.slice(0, 20_000) : "",
     heading: typeof source.heading === "string" ? source.heading.slice(0, 240) : "",
+    processed: source.processed === true,
   };
 }
 
@@ -58,6 +59,13 @@ function buildContextMenu(payload, platform = process.platform) {
       items.push(action("Copy file path", "copy-path"));
       items.push(action(revealLabel(platform), "reveal"));
     }
+    items.push(separator);
+    items.push(
+      command(
+        payload.processed ? "Mark as unprocessed" : "Mark as processed",
+        "toggle-processed",
+      ),
+    );
     items.push(separator);
     items.push(command("Delete document…", "delete"));
     return items;

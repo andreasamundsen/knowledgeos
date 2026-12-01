@@ -812,6 +812,7 @@ export default function App() {
   const [cardDraftNotice, setCardDraftNotice] = useState<CardDraftNotice | null>(null);
   const [undoingCardDraft, setUndoingCardDraft] = useState(false);
   const [docMenu, setDocMenu] = useState<DocMenuState | null>(null);
+  const [cardMenu, setCardMenu] = useState<DocMenuState | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<SettingsMenuState | null>(null);
   const [bulkDelete, setBulkDelete] = useState<BulkDeleteState | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -931,6 +932,9 @@ export default function App() {
   const projectMemoryDirty =
     projectMemory !== null && projectMemoryDraft !== projectMemory.content;
   const menuDoc = docMenu ? (docs.find((doc) => doc.id === docMenu.id) ?? null) : null;
+  const menuCard = cardMenu
+    ? (cards.find((card) => card.id === cardMenu.id) ?? null)
+    : null;
 
   const expandDocumentPath = useCallback(
     (id: string) => {
@@ -1047,6 +1051,22 @@ export default function App() {
   }, [docMenu]);
 
   useEffect(() => {
+    if (!cardMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        (target.closest(".card-menu") || target.closest(".card-options"))
+      ) {
+        return;
+      }
+      setCardMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [cardMenu]);
+
+  useEffect(() => {
     if (!settingsMenu) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target;
@@ -1069,6 +1089,10 @@ export default function App() {
   useEffect(() => {
     if (docMenu && !menuDoc) setDocMenu(null);
   }, [docMenu, menuDoc]);
+
+  useEffect(() => {
+    if (cardMenu && !menuCard) setCardMenu(null);
+  }, [cardMenu, menuCard]);
 
   useEffect(() => {
     try {
@@ -2061,6 +2085,38 @@ export default function App() {
     [touchDoc],
   );
 
+  const setDocumentProcessed = useCallback(
+    async (doc: Doc) => {
+      setDocMenu(null);
+      try {
+        const flushed = await flushPending();
+        if (!flushed) return;
+        const fresh = await getDocument(doc.id);
+        const updated = await updateDocument(fresh.id, {
+          processed: !fresh.processed,
+          baseRevision: fresh.revision,
+        });
+        setDocs((previous) =>
+          previous.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setServiceOnline(true);
+        setTreeNotice(
+          updated.processed
+            ? `Marked “${documentTitle(updated, "Untitled")}” as processed. It stays in the library and is excluded from review.`
+            : `Returned “${documentTitle(updated, "Untitled")}” to review.`,
+        );
+        void refreshReviewCount();
+      } catch (error) {
+        setTreeNotice(
+          error instanceof Error
+            ? error.message
+            : "Could not update the processed state.",
+        );
+      }
+    },
+    [flushPending, refreshReviewCount],
+  );
+
   const createDoc = useCallback(async (parentId: string | null = null) => {
     try {
       await flushPending();
@@ -2094,9 +2150,10 @@ export default function App() {
         setDocMenu(null);
         return;
       }
+      setCardMenu(null);
       const rect = event.currentTarget.getBoundingClientRect();
       const width = 210;
-      const height = 104;
+      const height = 150;
       const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
       const top =
         rect.bottom + 6 + height > window.innerHeight
@@ -2105,6 +2162,28 @@ export default function App() {
       setDocMenu({ id: doc.id, left, top });
     },
     [docMenu],
+  );
+
+  const openCardMenu = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>, card: Card) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (cardMenu?.id === card.id) {
+        setCardMenu(null);
+        return;
+      }
+      setDocMenu(null);
+      const rect = event.currentTarget.getBoundingClientRect();
+      const width = 210;
+      const height = 96;
+      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      const top =
+        rect.bottom + 6 + height > window.innerHeight
+          ? Math.max(8, rect.top - height - 6)
+          : rect.bottom + 6;
+      setCardMenu({ id: card.id, left, top });
+    },
+    [cardMenu],
   );
 
   const toggleSettingsMenu = useCallback(() => {
@@ -2303,6 +2382,33 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [createDoc]);
+
+  useEffect(() => {
+    const onProcessedShortcut = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Enter" ||
+        !(event.ctrlKey || event.metaKey) ||
+        !event.shiftKey ||
+        event.altKey ||
+        event.repeat ||
+        event.isComposing
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+        return;
+      }
+      const doc = mode === "review" ? reviewDoc : mode === "write" ? activeDoc : null;
+      if (!doc) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void setDocumentProcessed(doc);
+    };
+
+    window.addEventListener("keydown", onProcessedShortcut, true);
+    return () => window.removeEventListener("keydown", onProcessedShortcut, true);
+  }, [activeDoc, mode, reviewDoc, setDocumentProcessed]);
 
   const selectedVisibleKeys = useMemo(
     () => new Set(selectableEntries.map((entry) => entry.key)),
@@ -3531,6 +3637,7 @@ export default function App() {
         fileName: doc?.fileName,
         selection: text,
         heading,
+        processed: doc?.processed,
       };
 
       void bridge
@@ -3556,6 +3663,9 @@ export default function App() {
                 setBulkDelete({ keys: [`card:${card.id}`] });
                 setBulkDeleteError(null);
               }
+              break;
+            case "toggle-processed":
+              if (doc) void setDocumentProcessed(doc);
               break;
             case "extract":
               if (doc && text) void extractTopic({ text, heading });
@@ -3589,6 +3699,7 @@ export default function App() {
       mode,
       openNewCardUnder,
       reviewDoc,
+      setDocumentProcessed,
       setDocumentTitle,
     ],
   );
@@ -3794,7 +3905,10 @@ export default function App() {
             </div>
           )}
 
-          <nav className="doc-list" aria-label="Library" onScroll={() => setDocMenu(null)}>
+          <nav className="doc-list" aria-label="Library" onScroll={() => {
+            setDocMenu(null);
+            setCardMenu(null);
+          }}>
             {loading ? (
               <div className="list-loading">Opening library…</div>
             ) : libraryEntries.length === 0 ? (
@@ -3924,6 +4038,17 @@ export default function App() {
                             <span className="doc-name">{label}</span>
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          className="doc-options card-options"
+                          onClick={(event) => openCardMenu(event, entry.card)}
+                          aria-label={`Options for ${label}`}
+                          aria-haspopup="menu"
+                          aria-expanded={cardMenu?.id === entry.card.id}
+                          title="Card options"
+                        >
+                          <Icon name="more" size={13} />
+                        </button>
                       </div>
                     );
                   }
@@ -3969,7 +4094,9 @@ export default function App() {
                         type="button"
                         className={`doc-item ${doc.id === activeId ? "is-active" : ""} ${
                           entry.depth > 1 ? "is-child" : ""
-                        } ${isSelected ? "is-selected" : ""}`}
+                        } ${doc.processed ? "is-processed" : ""} ${
+                          isSelected ? "is-selected" : ""
+                        }`}
                         onClick={(event) => handleLibraryItemClick(event, entry)}
                         aria-current={doc.id === activeId ? "page" : undefined}
                         aria-selected={isSelected}
@@ -5087,6 +5214,15 @@ export default function App() {
           <div className="doc-menu-label">{documentTitle(menuDoc, "Untitled")}</div>
           <button
             type="button"
+            className="doc-menu-process"
+            role="menuitem"
+            onClick={() => void setDocumentProcessed(menuDoc)}
+          >
+            <Icon name="check" size={13} />
+            <span>{menuDoc.processed ? "Mark as unprocessed" : "Mark as processed"}</span>
+          </button>
+          <button
+            type="button"
             className="doc-menu-delete"
             role="menuitem"
             onClick={() => {
@@ -5097,6 +5233,30 @@ export default function App() {
           >
             <Icon name="trash" size={13} />
             <span>Delete document</span>
+          </button>
+        </div>
+      )}
+
+      {cardMenu && menuCard && (
+        <div
+          className="doc-menu card-menu"
+          role="menu"
+          style={{ left: cardMenu.left, top: cardMenu.top }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <div className="doc-menu-label">{menuCard.question}</div>
+          <button
+            type="button"
+            className="doc-menu-delete"
+            role="menuitem"
+            onClick={() => {
+              setCardMenu(null);
+              setBulkDelete({ keys: [`card:${menuCard.id}`] });
+              setBulkDeleteError(null);
+            }}
+          >
+            <Icon name="trash" size={13} />
+            <span>Delete card</span>
           </button>
         </div>
       )}

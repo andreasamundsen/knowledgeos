@@ -22,6 +22,7 @@ const {
     fileName: string;
     selection: string;
     heading: string;
+    processed: boolean;
   };
 };
 
@@ -57,10 +58,19 @@ describe("desktop context menus", () => {
       "Copy file path",
       "Reveal in File Explorer",
       "separator",
+      "Mark as processed",
+      "separator",
       "Delete document…",
     ]);
     expect(items.some((item) => item.label === "Open document")).toBe(false);
     expect(items.some((item) => item.command === "extract")).toBe(false);
+
+    const processedItems = buildContextMenu(
+      { kind: "library", fileName: "topic.md", processed: true },
+      "win32",
+    );
+    expect(processedItems.map((item) => item.label)).toContain("Mark as unprocessed");
+    expect(processedItems.some((item) => item.command === "toggle-processed")).toBe(true);
   });
 
   it("adds deletion only to a real card row, not the collection root", () => {
@@ -148,6 +158,7 @@ describe("desktop context menus", () => {
       fileName: "nested/topic.md",
       selection: " selection ",
       heading: 12,
+      processed: true,
     });
     expect(payload).toMatchObject({
       kind: "library-card",
@@ -157,6 +168,7 @@ describe("desktop context menus", () => {
       fileName: "",
       selection: " selection ",
       heading: "",
+      processed: true,
     });
   });
 });

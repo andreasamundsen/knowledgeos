@@ -82,7 +82,9 @@ knowledge/
     card-v1-archive/         archived legacy card schedule and logs
 ```
 
-`index.md` is the collection entry point. Each document is a standalone file with YAML frontmatter (`id`, `type`, `created`, `updated`, `status`, optional `parentId`, and optional `title`). Unknown frontmatter keys are preserved when the app updates a document. A document without an explicit title is labelled from its first readable block, including a leading heading.
+`index.md` is the collection entry point. Each document is a standalone file with YAML frontmatter (`id`, `type`, `created`, `updated`, `status`, optional `parentId`, optional `title`, and optional `processed`). Unknown frontmatter keys are preserved when the app updates a document. A document without an explicit title is labelled from its first readable block, including a leading heading.
+
+`processed: true` is a manual, reversible dismissal from topic review. Processed documents stay in the library and remain readable, but they are skipped by review enrollment, due counts, next-due calculation, and the open-topic route. Their existing review state is preserved, so clearing the flag resumes the previous schedule. Documents are never marked processed automatically.
 
 `parentId` is navigation, not provenance. The extraction selector lives in `highlights.jsonl`, keyed by the parent document; the child Markdown stays clean. Legacy bundles may still carry child `source` frontmatter, which is read as a fallback. The migration command can backfill the sidecar and optionally strip the legacy block.
 
@@ -156,7 +158,7 @@ The exact tool schemas, MCP omissions, and threat model are in [agent-tool-contr
 
 Native Electron context menus provide:
 
-- document library entry actions: create a document or card, copy citation, copy the file path, reveal in File Explorer, delete;
+- document library entry actions: create a document or card, copy citation, copy the file path, reveal in File Explorer, mark as processed or unprocessed, delete;
 - card library entry actions: create a document or card, delete the card;
 - selected editor text actions: extract as topic, set as document title, make cards, search the library, copy a quote with citation, and edit actions.
 
@@ -191,7 +193,7 @@ npm test
 npm run build:desktop
 ```
 
-The suite covers the store and revision behavior, extraction matching, the sidecar, migration, review scheduling, cards and FSRS, project memory and skills, auth and origin rules, MCP, the model adapter, card context, and agent writes. The current slice has 27 test files and 190 tests.
+The suite covers the store and revision behavior, extraction matching, the sidecar, migration, review scheduling and processed documents, cards and FSRS, project memory and skills, auth and origin rules, MCP, the model adapter, card context, and agent writes. The current slice has 27 test files and 193 tests.
 
 When packaging, inspect the production ASAR and server bundle for the changed renderer and API code. Build with `publish: null`; verify no `latest.yml` or `app-update.yml` is produced. The packaged app has no auto-update path.
 

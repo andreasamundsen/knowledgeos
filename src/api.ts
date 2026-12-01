@@ -27,6 +27,7 @@ export interface UpdateDocumentInput {
   kind?: DocKind;
   content?: string;
   parentId?: string | null;
+  processed?: boolean;
   baseRevision?: string;
 }
 

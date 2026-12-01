@@ -14,6 +14,7 @@ export type DesktopContextPayload = {
   fileName?: string;
   selection?: string;
   heading?: string;
+  processed?: boolean;
 };
 
 export type DesktopCommand =
@@ -21,6 +22,7 @@ export type DesktopCommand =
   | "new-card"
   | "delete"
   | "delete-card"
+  | "toggle-processed"
   | "extract"
   | "set-title"
   | "search"

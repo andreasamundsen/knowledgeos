@@ -70,6 +70,33 @@ describe("BundleStore", () => {
     expect(fetched?.revision).toBe(created.revision);
   });
 
+  it("persists and clears a document's processed state", async () => {
+    const store = await makeStore();
+    const doc = await store.create({ content: "This topic has been fully processed." });
+
+    const processed = await store.update(doc.id, {
+      processed: true,
+      baseRevision: doc.revision,
+    });
+    expect(processed.processed).toBe(true);
+    const processedRaw = await fs.readFile(
+      path.join(store.documentsDir, doc.fileName),
+      "utf8",
+    );
+    expect(processedRaw).toContain("processed: true");
+
+    const cleared = await store.update(doc.id, {
+      processed: false,
+      baseRevision: processed.revision,
+    });
+    expect(cleared.processed).toBeUndefined();
+    const clearedRaw = await fs.readFile(
+      path.join(store.documentsDir, doc.fileName),
+      "utf8",
+    );
+    expect(clearedRaw).not.toContain("processed:");
+  });
+
   it("persists navigation parents without adding legacy source provenance", async () => {
     const store = await makeStore();
     const parent = await store.create({ content: "A branch." });

@@ -558,6 +558,9 @@ app.patch("/api/documents/:id", async (request: Request, response: Response, nex
     const id = String(request.params.id);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const input = { ...(body as UpdateInput) };
+    if (body.processed !== undefined && typeof body.processed !== "boolean") {
+      throw new ValidationError("Processed must be true or false.");
+    }
     if (body.parentId !== undefined) {
       if (body.parentId !== null && typeof body.parentId !== "string") {
         throw new ValidationError("Parent must be an item id or null.");
